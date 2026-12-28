@@ -66,7 +66,7 @@ struct PrivacyView: View {
                         let on = m.binding(i, among: items), no = on.wrappedValue ? nil : m.refusal(i.path)
                         Row(picked: on.wrappedValue, path: i.path, ask: Question(i, home: m.home), tap: { m.tap(i, among: items) }) {
                             Toggle("Remove \(i.title)", isOn: on).toggleStyle(.tick).labelsHidden().disabled(no != nil)
-                            Picture(name: t.browser, app: t.app, size: 28); TwoLines(title: i.title, detail: no?.contains("is open") == true ? "" : no ?? i.detail, full: no ?? i.detail); Spacer(minLength: 8); RowBytes(value: i.total)
+                            if let a = t.app { Picture(name: t.browser, app: a, size: 28) } else { Image(systemName: "globe").font(.system(size: 17)).foregroundStyle(Color.quiet).frame(width: 28, height: 28) }; TwoLines(title: i.title, detail: no != nil && open.contains { $0.path == t.app } ? "" : no ?? i.detail, full: no ?? i.detail); Spacer(minLength: 8); RowBytes(value: i.total)
                         }
                     }
                 }
