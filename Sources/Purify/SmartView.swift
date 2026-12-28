@@ -9,7 +9,7 @@ struct SmartView: View {
             Working(title: what, detail: "\(m.progress.files.formatted()) files read") { m.stop() }
         } else if !m.smartRan || m.phase != .ready {
             VStack(spacing: 8) {
-                ZStack { Badge(screen: .smart, size: 210).opacity(0.9); Drip(size: 112) }.padding(.bottom, 22)
+                ZStack { Badge(screen: .smart, size: 210, bare: true).opacity(0.9); Drip(size: 112) }.padding(.bottom, 22)
                 Text("Smart Scan").font(.system(size: 34, weight: .semibold)).tracking(-0.6).foregroundStyle(Color.ink)
                 Text("Finds what is safe to clear and selects it for you. Your own files are only suggested, never selected.").font(.system(size: 14)).foregroundStyle(Color.quiet).multilineTextAlignment(.center).frame(maxWidth: 380)
                 Button("Start Smart Scan") { Task { await m.smartScan() } }.buttonStyle(.primaryLarge).keyboardShortcut(.defaultAction).padding(.top, 18)
@@ -20,12 +20,11 @@ struct SmartView: View {
     var results: some View {
         let safe = m.safeItems, total = safe.reduce(0) { $0 + $1.total }, open = m.waitingOnApps
         return VStack(spacing: 0) {
-            PageHeader(title: total > 0 ? "\(size(total)) is safe to clear" : "Nothing left that is safe to clear",
+            PageHeader(title: total > 0 ? "\(size(total)) safe to clear" : "Nothing left to clear",
                        detail: "These files come back by themselves when an app needs them. Nothing is removed until you review it.") {
                 Button("Run again") { Task { await m.smartScan(again: true) } }.buttonStyle(.quiet)
             }
             Page(pane: false) {
-                cards(total)
                 if !safe.isEmpty {
                     GroupTitle(title: "Safe to clear", detail: plural(safe.count, "item")) { SelectAll(items: safe) }
                     ForEach(safe) { i in ItemRow(item: i, among: safe) }
@@ -74,38 +73,5 @@ struct SmartView: View {
                 }
             }
         }
-    }
-    /// The whole result at a glance. Each card opens its page.
-    func cards(_ safe: Int64) -> some View {
-        let talks = m.oldTalks(30), old = m.oldDownloads(180), apps = m.unusedApps
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3), spacing: 14) {
-            card(.ai, talks.isEmpty ? nil : talks.reduce(0) { $0 + $1.total }, talks.isEmpty ? "No old AI conversations" : "\(plural(talks.count, "AI conversation")) older than a month")
-            card(.downloads, old.isEmpty ? nil : old.reduce(0) { $0 + $1.total }, old.isEmpty ? "No downloads older than six months" : "\(plural(old.count, "download")) older than six months")
-            card(.big, m.big.isEmpty ? nil : m.big.reduce(0) { $0 + $1.bytes }, "\(plural(m.big.count, "file")) over 100 MB")
-            card(.duplicates, m.duplicates?.reduce(0) { $0 + $1.frees }, m.duplicates.map { "\(plural($0.count, "set")) of exact copies" } ?? "Exact copies, still checking")
-            card(.photos, m.allSets?.reduce(0) { $0 + $1.extraBytes }, m.allSets.map { "\(plural($0.count, "set")) that look alike" } ?? "Photos that look alike, still checking")
-            card(.apps, apps.isEmpty ? nil : apps.reduce(0) { $0 + $1.total }, apps.isEmpty ? "No apps left unused" : "\(plural(apps.count, "app")) not opened in six months")
-        }.padding(.horizontal, Metric.row).padding(.top, 4)
-    }
-    func card(_ s: Screen, _ bytes: Int64?, _ detail: String) -> some View { ScreenCard(screen: s, value: bytes.map { size($0) } ?? "None", detail: detail) { m.screen = s } }
-}
-/// A pane with the page's gem and one number, used wherever a page is summed up.
-struct ScreenCard: View {
-    let screen: Screen, value: String, detail: String
-    let action: () -> Void
-    @State private var over = false
-    var body: some View {
-        let h = screen.hues
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 0) {
-                Spacer(minLength: 62)
-                Text(screen.rawValue).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.ink.opacity(0.85)).lineLimit(1)
-                Text(value).font(.system(size: 25, weight: .semibold)).tracking(-0.5).monospacedDigit().foregroundStyle(Color.ink).lineLimit(1).minimumScaleFactor(0.7)
-                Text(detail).font(.system(size: 12)).foregroundStyle(Color.quiet).lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading).padding(.top, 3)
-            }.padding(16).frame(maxWidth: .infinity, minHeight: 158, alignment: .leading)
-                .background(alignment: .topTrailing) { Badge(screen: screen, size: 96).scaleEffect(over ? 1.06 : 1).offset(x: 14, y: -14).animation(.spring(duration: 0.35), value: over) }
-                .background(LinearGradient(colors: [Color(h.mid).opacity(0.35), Color(h.glow).opacity(over ? 0.34 : 0.2)], startPoint: .top, endPoint: .bottom))
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous)).pane(20, film: 0.07).contentShape(Rectangle())
-        }.buttonStyle(.plain).onHover { over = $0 }.accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
     }
 }

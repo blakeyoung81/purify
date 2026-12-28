@@ -16,16 +16,23 @@ import PurifyCore
             v.cacheDisplay(in: v.bounds, to: rep)
             try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/\(name).png"))
         }
+        if let h = ProcessInfo.processInfo.environment["SNAP_WIDE"], h == "1" { w.setFrame(NSRect(x: -4000, y: 0, width: 960, height: 640), display: true) }
         await shot("00-start")
+        for s in Section.allCases.dropLast() { m.go(s); await shot("a-\(s.rawValue.replacingOccurrences(of: " ", with: "-"))-before") }
         let panel = NSWindow(contentRect: NSRect(x: -4000, y: 0, width: 290, height: 420), styleMask: .borderless, backing: .buffered, defer: false)
         panel.contentView = NSHostingView(rootView: MenuPanel().environmentObject(m)); panel.alphaValue = 0; panel.orderFront(nil); try? await Task.sleep(for: .seconds(3))
         if let v = panel.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: rep); try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/menu.png")) }
         panel.close()
-        await m.scan()
+        m.go(.smart); let scan = Task { await m.scan() }; try? await Task.sleep(for: .milliseconds(m.isSample ? 50 : 4000)); await shot("b-scanning"); await scan.value
         // Reading file contents and photos is only done for a sample home, to keep a run on a real Mac short.
-        if m.isSample { await m.smartScan(); m.clearPicks() } else { m.smartRan = true }
+        if m.isSample { await m.smartScan(); m.clearPicks() } else { m.smartRan = true; let t = Date(); await m.scanMalware(); print("malware scan in the app: \(m.malware?.checked ?? -1) files, \(m.malware?.findings.count ?? -1) findings, \(Int(-t.timeIntervalSinceNow))s"); await m.checkUpdates(); print("updates:", m.updates?.updates.count ?? -1) }
         m.openApp = m.apps?.first?.id
         try? await Task.sleep(for: .seconds(6))   // time for the emoji
+        if m.isSample {
+            await m.checkUpdates(); print("updates:", m.updates.map { $0.updates.map { "\($0.name) \($0.installed) \($0.latest)" } } ?? [], "malware:", m.malware?.findings.map(\.title) ?? [])
+            if let u = m.newVersions.first { await m.install(u); print("install of an unsigned sample:", m.updateTrouble[u.app] ?? "went in") }
+        }
+        for s in Section.allCases.dropLast() { m.go(s); await shot("c-\(s.rawValue.replacingOccurrences(of: " ", with: "-"))") }
         do {
             for (n, s) in Screen.allCases.enumerated() { m.screen = s; if s == .speed { try? await Task.sleep(for: .seconds(2)) }; await shot("\(n + 1)-\(s.rawValue.replacingOccurrences(of: " ", with: "-"))") }
         }
@@ -61,6 +68,18 @@ import PurifyCore
             m.reviewing = false; m.screen = .history; await shot("history")
             if let c = m.history.first { m.putBack(c) }
             print("put back:", m.history.first?.receipts.allSatisfy { $0.state == .putBack } ?? false, "notice:", m.notice ?? "none")
+        }
+        if let i = m.junk.first?.items.first {
+            let q = Question(m.item(i), home: m.home), card = NSWindow(contentRect: NSRect(x: -4000, y: 0, width: 332, height: 300), styleMask: .borderless, backing: .buffered, defer: false)
+            await Explainer.shared.ask(q); card.contentView = NSHostingView(rootView: AnswerCard(question: q).background(.black.opacity(0.8))); card.appearance = NSAppearance(named: .darkAqua); card.alphaValue = 0; card.orderFront(nil); try? await Task.sleep(for: .seconds(1))
+            if let v = card.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: rep); try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/ask.png")) }
+            print("explained:", Explainer.available, Explainer.shared.answers[q.id] ?? "written words only")
+        }
+        // How the on-device explanations read, for a few kinds of thing.
+        if m.isSample {
+            let apps = ["Blender", "BambuStudio", "OBS", "Anki", "Google Chrome", "Unity Hub", "Tailscale"].map { Question(app: $0, path: "/Applications/\($0).app", id: $0) }
+            let qs = m.junk.flatMap(\.items).map { Question(m.item($0), home: m.home) } + m.oldTalks(30).prefix(1).map { Question($0, home: m.home) } + Upkeep.chores.prefix(4).map { Question(id: $0.id, title: $0.title, facts: "A repair job on a Mac.\nName: \($0.title)\nIt helps when: \($0.when)", written: $0.after) } + apps
+            for q in qs { let t = Date(); await Explainer.shared.ask(q); print("ask", q.title, "|", Explainer.shared.answers[q.id] ?? "-", "|", String(format: "%.1fs", -t.timeIntervalSinceNow)) }
         }
         exit(0)
     }

@@ -31,7 +31,7 @@ struct SpeedView: View {
     @State private var quitting: Busy?
     var body: some View {
         VStack(spacing: 0) {
-            PageHeader(title: "Speed", detail: "What your Mac is busy with right now. Quitting an app you don't need is the fix that lasts.") { Toggle(isOn: menu.binding) { Text("Show in menu bar").font(.system(size: 13)).foregroundStyle(Color.ink).fixedSize() }.toggleStyle(.labelledTick).padding(.top, 5).disabled(!menu.allowed) }
+            PageHeader(title: "Right now", detail: "What your Mac is busy with right now. Quitting an app you don't need is the fix that lasts.") { Toggle(isOn: menu.binding) { Text("Show in menu bar").font(.system(size: 13)).foregroundStyle(Color.ink).fixedSize() }.toggleStyle(.labelledTick).padding(.top, 5).disabled(!menu.allowed) }
             if let v = live.now {
                 Page(pane: false) {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3), spacing: 14) {
@@ -59,7 +59,7 @@ struct SpeedView: View {
         }.padding(15).frame(maxWidth: .infinity, alignment: .leading).pane().accessibilityElement(children: .combine)
     }
     func row(_ b: Busy, _ v: Vitals) -> some View {
-        Row {
+        Row(ask: Question(app: b.name, path: b.bundle, id: "run:" + b.path)) {
             if let a = b.bundle { Picture(name: b.name, app: a, size: 30) } else if let e = Pictures.shared.hint(b.name.replacingOccurrences(of: " ", with: ".")) { Picture(name: e, size: 30) } else { Image(systemName: "terminal").font(.system(size: 15)).foregroundStyle(Color.quiet).frame(width: 30, height: 30) }
             TwoLines(title: b.name, detail: b.pids.count == 1 ? "1 program" : "\(b.pids.count) programs", full: b.path); Spacer(minLength: 8)
             if Live.canQuit(b) { Button("Quit") { quitting = b }.buttonStyle(.quiet) }

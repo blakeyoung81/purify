@@ -39,9 +39,9 @@ struct PurifyApp: App {
 private struct GoMenu: View {
     @ObservedObject var m: Model
     var body: some View {
-        ForEach(Array(Screen.allCases.enumerated()), id: \.element) { i, s in
-            Button(s.rawValue) { m.screen = s }.keyboardShortcut(i < 9 ? KeyboardShortcut(KeyEquivalent(Character("\(i + 1)"))) : nil)
-        }
+        ForEach(Array(Section.allCases.enumerated()), id: \.element) { i, s in Button(s.rawValue) { m.go(s) }.keyboardShortcut(KeyEquivalent(Character("\(i + 1)"))) }
+        Divider()
+        ForEach(Section.allCases.filter { $0.pages.count > 1 }) { s in Menu(s.rawValue) { ForEach(s.pages) { p in Button(p.rawValue) { m.screen = p } } } }
     }
 }
 private struct ReviewItem: View {
@@ -58,7 +58,7 @@ struct RootView: View {
     @Environment(\.accessibilityReduceMotion) private var still
     var body: some View {
         HStack(spacing: 0) {
-            Sidebar().frame(width: 246)
+            Rail().zIndex(1)
             detail
         }
         .blur(radius: m.reviewing ? 9 : 0)
@@ -72,9 +72,10 @@ struct RootView: View {
 
     var detail: some View {
         Group {
+            if !m.inside { Landing(section: m.section).id(m.section) } else
             if m.screen.needsScan && m.phase != .ready {
                 if case .working(let what) = m.phase { Working(title: what) { m.stop() } }
-                else { Empty(symbol: m.screen.symbol, title: "Scan first", detail: "One read-only scan fills in every screen.", action: ("Scan this Mac", { Task { await m.scan() } })) }
+                else { Empty(symbol: m.screen.symbol, title: "Scan first", detail: "One scan fills in every page.", action: ("Scan this Mac", { Task { await m.scan() } })) }
             } else {
                 switch m.screen {
                 case .overview: OverviewView()
@@ -92,11 +93,15 @@ struct RootView: View {
                 case .apps: AppsView()
                 case .startup: StartupView()
                 case .history: HistoryView()
+                case .malware: MalwareView()
+                case .privacy: PrivacyView()
+                case .updates: UpdatesView()
+                case .upkeep: UpkeepView()
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .bottom) { if !m.chosen.isEmpty { tray.padding(20).transition(.move(edge: .bottom).combined(with: .opacity)) } }
+        .overlay(alignment: .bottom) { if m.inside, !m.chosen.isEmpty { tray.padding(20).transition(.move(edge: .bottom).combined(with: .opacity)) } }
         .animation(.easeOut(duration: 0.2), value: m.chosen.isEmpty)
     }
 
@@ -111,46 +116,6 @@ struct RootView: View {
         }
         .padding(.leading, 18).padding(.trailing, 11).frame(height: 52).frame(maxWidth: 520)
         .floating(17)
-    }
-}
-
-struct Sidebar: View {
-    @EnvironmentObject var m: Model
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 9) { Drip(size: 30); Text("Purify").font(.system(size: 17, weight: .bold)).tracking(-0.2).foregroundStyle(Color.ink) }.padding(.leading, 7).padding(.bottom, 12)
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 0) {
-                    link(.overview); link(.smart)
-                    title("Free up space"); link(.junk); link(.ai); link(.downloads); link(.big); link(.duplicates); link(.photos); link(.cloud)
-                    title("Look around"); link(.map); link(.apps); link(.startup); link(.speed); link(.permissions)
-                    title("Undo"); link(.history)
-                }
-            }
-            if let d = m.scannedAt {
-                Button { Task { await m.scan() } } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "arrow.clockwise").font(.system(size: 12, weight: .medium)).frame(width: 20)
-                        Text("Scan again").font(.system(size: 13)); Spacer()
-                        Text(d.formatted(date: .omitted, time: .shortened)).font(.system(size: 11)).monospacedDigit()
-                    }.foregroundStyle(Color.quiet).padding(.horizontal, 10).frame(height: 32).contentShape(Rectangle())
-                }.buttonStyle(.plain).disabled(m.phase != .ready).help("Last scanned at \(d.formatted(date: .omitted, time: .shortened))")
-            }
-        }
-        .padding(.horizontal, 12).padding(.top, 46).padding(.bottom, 12).frame(maxHeight: .infinity).background(Color.white.opacity(0.06))
-        .overlay(alignment: .trailing) { LinearGradient(colors: [.white.opacity(0.28), .white.opacity(0.08)], startPoint: .top, endPoint: .bottom).frame(width: 1) }
-    }
-    func title(_ t: String) -> some View { Text(t).font(.system(size: 11, weight: .medium)).foregroundStyle(Color.quiet).padding(.leading, 10).padding(.top, 11).padding(.bottom, 3) }
-    func link(_ s: Screen) -> some View {
-        let on = m.screen == s
-        return Button { m.screen = s } label: {
-            HStack(spacing: 10) {
-                Badge(screen: s, size: 23)
-                Text(s.rawValue).font(.system(size: 13, weight: on ? .semibold : .regular)).foregroundStyle(Color.ink).lineLimit(1).fixedSize()
-                Spacer(minLength: 4)
-                if let b = m.bytes(for: s), b > 0 { Text(size(b)).font(.system(size: 11)).monospacedDigit().fixedSize().foregroundStyle(Color.quiet) }
-            }.padding(.horizontal, 10).frame(height: 31).background { if on { RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.white.opacity(0.17)).overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.white.opacity(0.22))) } }.contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 

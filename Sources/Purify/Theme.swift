@@ -36,11 +36,15 @@ extension Screen {
         case .speed: (0x360C1C, 0xB4342F, 0xFF9A4D)
         case .permissions: (0x24103F, 0x7A3390, 0xFF9AD0)
         case .history: (0x0B2138, 0x2C6278, 0x9ADBC4)
+        case .malware: (0x33061E, 0xB0204F, 0xFF7FA0)
+        case .privacy: (0x2A0B3C, 0x8A2C8E, 0xFF9BE3)
+        case .updates: (0x07204F, 0x2068C4, 0x6FE3FF)
+        case .upkeep: (0x33190A, 0xA85A1C, 0xFFD27A)
         }
     }
     var tint: Color { Color(hues.glow) }
     /// How many soft corners its gem has.
-    var corners: Int { switch self { case .overview, .cloud: 3; case .smart, .history: 5; case .junk, .speed: 7; case .ai, .photos: 6; case .downloads, .startup: 3; case .big, .duplicates, .apps, .map: 4; case .permissions: 8 } }
+    var corners: Int { switch self { case .overview, .cloud: 3; case .smart, .history: 5; case .junk, .speed: 7; case .ai, .photos: 6; case .downloads, .startup: 3; case .big, .duplicates, .apps, .map: 4; case .permissions, .malware: 8; case .privacy: 3; case .updates: 6; case .upkeep: 7 } }
 }
 
 /// The desktop seen through coloured glass. With Reduce Transparency on, the same colours are solid.
@@ -112,6 +116,9 @@ struct Pebble: Shape {
 struct Badge: View {
     let screen: Screen
     var size: CGFloat = 34
+    /// Without the symbol, for a gem that holds something else.
+    var bare = false
+    var symbol: String?
     var body: some View {
         let h = screen.hues, s = Pebble(corners: screen.corners), big = size > 40
         ZStack {
@@ -122,8 +129,8 @@ struct Badge: View {
             s.fill(RadialGradient(colors: [.white.opacity(0.6), .white.opacity(0)], center: UnitPoint(x: 0.32, y: 0.12), startRadius: 0, endRadius: size * 0.5))
             if big { s.scale(0.8).stroke(LinearGradient(colors: [.clear, .white.opacity(0.28)], startPoint: .center, endPoint: .bottom), lineWidth: size * 0.02).blur(radius: size * 0.012) }
             s.stroke(LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.1), .white.opacity(0.45)], startPoint: .top, endPoint: .bottom), lineWidth: max(0.7, size * 0.018))
-            Image(systemName: screen.symbol).font(.system(size: size * 0.4, weight: .semibold))
-                .foregroundStyle(LinearGradient(colors: [.white, .white.opacity(0.82)], startPoint: .top, endPoint: .bottom)).shadow(color: Color(h.dark).opacity(0.65), radius: size * 0.035, y: size * 0.03)
+            if !bare { Image(systemName: symbol ?? screen.symbol).font(.system(size: size * 0.4, weight: .semibold))
+                .foregroundStyle(LinearGradient(colors: [.white, .white.opacity(0.82)], startPoint: .top, endPoint: .bottom)).shadow(color: Color(h.dark).opacity(0.65), radius: size * 0.035, y: size * 0.03) }
         }.frame(width: size * 0.94, height: size * 0.94).frame(width: size, height: size).accessibilityHidden(true)
     }
 }
@@ -239,10 +246,10 @@ struct ItemRow: View {
     var date: Date?
     var body: some View {
         let on = m.binding(item, among: among), why = on.wrappedValue ? nil : item.busy ?? m.refusal(item.path)
-        Row(picked: on.wrappedValue, path: item.path, tap: { m.tap(item, among: among) }) {
+        Row(picked: on.wrappedValue, path: item.path, ask: Question(item, home: m.home), tap: { m.tap(item, among: among) }) {
             Toggle("Remove \(item.title)", isOn: on).toggleStyle(.tick).labelsHidden().disabled(why != nil)
             ItemPicture(path: item.path)
-            TwoLines(title: item.title, detail: why ?? item.detail)
+            TwoLines(title: item.title, detail: why ?? (item.safety == .review ? item.detail : ""), full: why ?? item.detail)
             Spacer(minLength: 8); if let date { DateText(date: date) }; if let s = item.safety { SafetyTag(safety: s) }; RowBytes(value: item.total)
         }
     }
@@ -274,15 +281,26 @@ struct PageHeader<Trailing: View>: View {
     let title: String, detail: String
     @ViewBuilder var trailing: Trailing
     var body: some View {
-        HStack(alignment: .top, spacing: 16) {
-            Badge(screen: m.screen, size: 60).padding(.top, -4)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(.system(size: 28, weight: .bold)).tracking(-0.4).foregroundStyle(Color.ink)
-                Text(detail).font(.system(size: 13)).foregroundStyle(Color.quiet).lineLimit(3)
+        HStack(spacing: 12) {
+            if m.section != .history {
+                Button { m.go(m.section) } label: { Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold)) }.buttonStyle(.quiet).keyboardShortcut("[").help("Back").accessibilityLabel("Back to \(m.section.rawValue)")
             }
+            Badge(screen: m.screen, size: 38)
+            Text(title).font(.system(size: 24, weight: .semibold)).tracking(-0.4).foregroundStyle(Color.ink).lineLimit(1).minimumScaleFactor(0.8)
+            Info(text: detail)
             Spacer(minLength: 12)
-            HStack(spacing: 8) { trailing }.padding(.top, 3)
-        }.padding(.horizontal, Metric.gutter).padding(.top, Metric.top).padding(.bottom, 18)
+            HStack(spacing: 8) { trailing }
+        }.padding(.horizontal, Metric.gutter).padding(.top, Metric.top - 8).padding(.bottom, 16)
+    }
+}
+/// Words for whoever wants them, behind a small sign.
+struct Info: View {
+    let text: String
+    @State private var open = false
+    var body: some View {
+        Button { open.toggle() } label: { Image(systemName: "info.circle").font(.system(size: 14)).foregroundStyle(Color.quiet).frame(width: 22, height: 22).contentShape(Rectangle()) }
+            .buttonStyle(.plain).help(text).accessibilityLabel("About this page")
+            .popover(isPresented: $open, arrowEdge: .bottom) { Text(text).font(.system(size: 13)).lineSpacing(2).frame(width: 280, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding(16) }
     }
 }
 extension PageHeader where Trailing == EmptyView { init(title: String, detail: String) { self.init(title: title, detail: detail) { EmptyView() } } }
@@ -320,12 +338,14 @@ struct Row<Inside: View>: View {
     @EnvironmentObject var m: Model
     var picked = false
     var path: String?
+    var ask: Question?
     var tap: (() -> Void)?
     @ViewBuilder var content: Inside
     @State private var over = false
     var body: some View {
         HStack(spacing: 14) {
             content
+            if let ask { AskButton(question: ask, shown: over) }
             if let path {
                 Button { reveal(path) } label: { Image(systemName: "arrow.up.forward").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.quiet).frame(width: 22, height: 22).contentShape(Rectangle()) }
                     .buttonStyle(.plain).opacity(over ? 1 : 0).help("Show in Finder").accessibilityLabel("Show in Finder")
@@ -356,7 +376,7 @@ struct TwoLines: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title).font(.system(size: 13.5, weight: .medium)).foregroundStyle(Color.ink).lineLimit(1).truncationMode(.middle)
-            Text(detail).font(.system(size: 12)).foregroundStyle(color).lineLimit(1).truncationMode(.middle)
+            if !detail.isEmpty { Text(detail).font(.system(size: 12)).foregroundStyle(color).lineLimit(1).truncationMode(.middle) }
         }.help(full ?? detail)
     }
 }
@@ -372,13 +392,16 @@ struct RowBytes: View {
 
 extension Safety {
     var label: String { switch self { case .rebuilds: "Rebuilds itself"; case .downloads: "Downloads again"; case .review: "Check first" } }
+    var meaning: String { switch self { case .rebuilds: "Safe. The app makes it again by itself."; case .downloads: "Safe, but it has to be downloaded or built again when you need it."; case .review: "Only you know if you still need it." } }
     var color: Color { switch self { case .rebuilds: Color(0x7DF0C2); case .downloads: Color(0xFFD36E); case .review: Color(0xFF9DB6) } }
 }
 struct SafetyTag: View {
     let safety: Safety
     var keep = false
     var body: some View {
-        HStack(spacing: 7) { Circle().fill(keep ? Color.quiet : safety.color).frame(width: 7, height: 7); Text(keep ? "Keep" : safety.label).font(.system(size: 12)).foregroundStyle(Color.quiet) }.frame(width: 118, alignment: .leading)
+        // The colour says it. Words are kept for what needs care.
+        HStack(spacing: 7) { Circle().fill(keep ? Color.quiet : safety.color).frame(width: 8, height: 8); if keep || safety == .review { Text(keep ? "Keep" : safety.label).font(.system(size: 12)).foregroundStyle(Color.quiet) } }
+            .frame(width: 82, alignment: .leading).help(keep ? "Keep this" : safety.meaning).accessibilityElement(children: .ignore).accessibilityLabel(keep ? "Keep" : safety.label)
     }
 }
 

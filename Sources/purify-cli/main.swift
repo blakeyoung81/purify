@@ -9,6 +9,24 @@ func gb(_ b: Int64) -> String { ByteCountFormatter.string(fromByteCount: b, coun
 func timed<T>(_ name: String, _ f: () -> T) -> T { let t = Date(); let r = f(); print("\n## \(name)  (\(String(format: "%.1f", Date().timeIntervalSince(t)))s, \(gb(Meter.ownMemory()).trimmingCharacters(in: .whitespaces)) of memory)"); return r }
 setvbuf(stdout, nil, _IOLBF, 0)
 
+if let i = CommandLine.arguments.firstIndex(of: "--malware") {
+    let all = CommandLine.arguments.dropFirst(i + 1).first == "everything"
+    guard let s = timed("Rules", { Malware.source() }) else { print("This Mac's malware rules can't be read."); exit(1) }
+    print("version \(s.version), \(s.rules.count) rules, skipped \(s.rules.skipped), short \(s.rules.short.count) \(s.rules.short.prefix(60).joined(separator: " "))")
+    let apps = Apps.bundles(in: appFolders)
+    let keep = CommandLine.arguments.last!.hasSuffix(".plist") ? CommandLine.arguments.last! : nil
+    let r = Malware.scan(home: home, everything: all, apps: apps.map(\.path), startup: Startup.scan(home: home, system: env["PURIFY_HOME"] == nil, apps: apps), source: s, sample: env["PURIFY_HOME"] != nil, memory: keep.map(Malware.Memory.load) ?? .init())
+    keep.map(r.memory.save)
+    print("\(r.checked) files checked, \(r.unread) not readable, \(Int(r.seconds)) s"); for f in r.findings { print("   \(f.level) \(f.title): \(f.why)\n        \(f.file)") }
+    exit(0)
+}
+if CommandLine.arguments.contains("--updates") {
+    // The only part of this tool that uses the network.
+    let a = await Updates.find(Updates.installed(Apps.bundles(in: appFolders)))
+    print("\(a.checked) apps checked, \(a.updates.count) newer versions, not found: \(a.unknown.joined(separator: ", "))")
+    for u in a.updates { print("   \(u.name) \(u.installed) -> \(u.latest) [\(u.from)] \(u.download == nil ? "opens a page" : "can install")") }
+    exit(0)
+}
 let space = DiskSpace.now(home)
 print("free \(gb(space.free)) macOS can reclaim \(gb(space.reclaimable)) of \(gb(space.total))")
 let index = timed("Scan") { DiskIndex.scan(home) }
@@ -60,3 +78,5 @@ let v = timed("Right now") { meter.read() }
 print("memory \(gb(v.memoryUsed)) of \(gb(v.memoryTotal)) pressure \(v.pressure) swap \(gb(v.swap)) cpu \(Int(v.cpu * 100))% up \(Int(v.uptime / 3600))h battery \(v.battery.map { "\($0.percent)% health \($0.health ?? -1) cycles \($0.cycles ?? -1)" } ?? "none")")
 for b in meter.busiest().prefix(6) { print("   \(gb(b.memory)) \(Int(b.cpu * 100))% \(b.name) (\(b.pids.count))") }
 print("Time Machine snapshots: \(LocalSnapshots.timeMachine())")
+print("\n## Cloud services"); for c in Clouds.scan(home: home, index: index) { print("\(gb(c.here)) here of \(gb(c.online)) \(c.name), \(c.files.count) large files") }
+print("\n## Browsers"); for x in Traces.scan(home: home, apps: Apps.bundles(in: appFolders)) { print("\(gb(x.bytes)) \(x.browser) \(x.profile): \(x.kind.rawValue)") }

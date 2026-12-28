@@ -71,7 +71,7 @@ struct DownloadsView: View {
     }
     func row(_ d: Download, _ i: Model.Item, _ items: [Model.Item]) -> some View {
         let on = m.binding(i, among: items), why = on.wrappedValue ? nil : m.refusal(d.path)
-        return Row(picked: on.wrappedValue, path: d.path, tap: { m.tap(i, among: items) }) {
+        return Row(picked: on.wrappedValue, path: d.path, ask: Question(i, home: m.home), tap: { m.tap(i, among: items) }) {
             Toggle("Remove \(d.name)", isOn: on).toggleStyle(.tick).labelsHidden().disabled(why != nil)
             Image(nsImage: NSWorkspace.shared.icon(forFile: d.path)).resizable().frame(width: 30, height: 30)
             TwoLines(title: d.name, detail: why ?? d.site.map { "From \($0)" } ?? "Website not recorded", full: d.path)
@@ -83,28 +83,47 @@ struct DownloadsView: View {
 struct CloudView: View {
     @EnvironmentObject var m: Model
     @State private var chosen: Set<String> = []
+    struct Copy: Identifiable { var id: String { path }; let path: String, name: String, bytes: Int64, modified: Date, here: Bool }
+
+    var service: CloudService? { m.clouds.first { $0.path == m.cloudTab } }
+    func copies(_ s: CloudService?) -> [Copy] {
+        if let s { return s.files.map { Copy(path: $0.path, name: $0.name, bytes: $0.length, modified: $0.modified, here: $0.here > 0) } }
+        return m.cloud.map { Copy(path: $0.path, name: $0.name, bytes: $0.bytes, modified: $0.modified, here: true) }
+    }
     var body: some View {
-        let bytes = m.cloud.filter { chosen.contains($0.path) }.reduce(0) { $0 + $1.bytes }, all = chosen.count == m.cloud.count
+        let s = service, list = copies(s)
+        let can = list.filter { $0.here && !m.isKept($0.path) }, bytes = can.filter { chosen.contains($0.path) }.reduce(0) { $0 + $1.bytes }, all = !can.isEmpty && chosen.count == can.count
         VStack(spacing: 0) {
-            PageHeader(title: "iCloud copies", detail: "Files that are safely in iCloud and also take up space here. Removing the copy keeps the file. It downloads again when you open it.") {
-                if !m.cloud.isEmpty {
-                    Button(all ? "Deselect all" : "Select all") { chosen = all ? [] : Set(m.cloud.map(\.path)) }.buttonStyle(.quiet)
-                    Button(chosen.isEmpty ? "Remove copies" : "Remove copies, \(size(bytes))") { let c = chosen; chosen = []; Task { await m.removeDownloads(c) } }.buttonStyle(.primary).disabled(chosen.isEmpty || m.cloudBusy)
+            PageHeader(title: s?.name ?? "iCloud", detail: s == nil ? "Files that are safely in iCloud and also take up space here. Removing the copy keeps the file. It downloads again when you open it." : "The largest files in this service, seen without signing in. Those with a drop also take up space on this Mac, and removing that copy keeps the file online. The others take up space only in the service.") {
+                if !can.isEmpty {
+                    Button(all ? "Deselect all" : "Select all") { chosen = all ? [] : Set(can.map(\.path)) }.buttonStyle(.quiet)
+                    Button(chosen.isEmpty ? "Remove copies" : "Remove copies, \(size(bytes))") { let c = chosen; chosen = []; Task { await m.removeDownloads(c, service: s != nil) } }.buttonStyle(.primary).disabled(chosen.isEmpty || m.cloudBusy)
                 }
             }
-            if m.cloud.isEmpty { Empty(symbol: "checkmark.icloud", title: "Nothing to free here", detail: m.cloudUnsure.count == 0 ? "No file over 20 MB is both in iCloud and on this Mac." : "\(plural(m.cloudUnsure.count, "file")) in iCloud Drive also \(m.cloudUnsure.count == 1 ? "takes" : "take") up \(size(m.cloudUnsure.bytes)) here, but macOS has not confirmed that iCloud has the latest version. Purify waits for that. Check that iCloud is signed in and finished syncing.") } else {
+            if !m.clouds.isEmpty { HStack { Choice(options: [("iCloud", "")] + m.clouds.map { (label($0), $0.path) }, pick: Binding { m.cloudTab } set: { m.cloudTab = $0; chosen = [] }); Spacer(); if let s { Text("\(size(s.online)) online, \(size(s.here)) here").font(.system(size: 13)).monospacedDigit().foregroundStyle(Color.quiet) } }.padding(.horizontal, Metric.gutter).padding(.bottom, 14) }
+            if list.isEmpty { nothing(s) } else {
                 Page {
-                    ForEach(m.cloud) { c in
-                        let on = chosen.contains(c.path), why = m.isKept(c.path)
-                        Row(picked: on, path: c.path, tap: why ? nil : { flip(c.path) }) {
-                            Toggle("Remove the copy of \(c.name)", isOn: Binding { on } set: { _ in flip(c.path) }).toggleStyle(.tick).labelsHidden().disabled(why)
-                            Image(nsImage: NSWorkspace.shared.icon(forFile: c.path)).resizable().frame(width: 30, height: 30)
-                            TwoLines(title: c.name, detail: shortPath((c.path as NSString).deletingLastPathComponent, home: m.home), full: c.path); Spacer(minLength: 8); DateText(date: c.modified); RowBytes(value: c.bytes)
+                    ForEach(list) { c in
+                        let on = chosen.contains(c.path), ok = c.here && !m.isKept(c.path)
+                        Row(picked: on, path: c.path, tap: ok ? { flip(c.path) } : nil) {
+                            if c.here { Toggle("Remove the copy of \(c.name)", isOn: Binding { on } set: { _ in flip(c.path) }).toggleStyle(.tick).labelsHidden().disabled(!ok) } else { Image(systemName: "icloud").font(.system(size: 13)).foregroundStyle(Color.quiet).frame(width: 18).help("Only online") }
+                            Image(nsImage: NSWorkspace.shared.icon(forFileType: (c.name as NSString).pathExtension)).resizable().frame(width: 30, height: 30)
+                            TwoLines(title: c.name, detail: shortPath((c.path as NSString).deletingLastPathComponent, home: s?.path ?? m.home), full: c.path); Spacer(minLength: 8)
+                            if c.here, s != nil { Image(systemName: "drop.fill").font(.system(size: 11)).foregroundStyle(Safety.rebuilds.color).help("Also on this Mac") }
+                            DateText(date: c.modified); RowBytes(value: c.bytes)
                         }
                     }
                 }
             }
         }
+    }
+    /// Two accounts of one service are told apart by their account.
+    func label(_ s: CloudService) -> String { !s.account.isEmpty && m.clouds.filter { $0.name == s.name }.count > 1 ? s.account : s.name }
+    @ViewBuilder func nothing(_ s: CloudService?) -> some View {
+        if let p = m.cloudAsk { Working(title: "Asking iCloud…", detail: "About a second for each large file", value: p) { m.stop(); m.cloudAsk = nil } }
+        else if s != nil { Empty(symbol: "checkmark.icloud", title: "No large files", detail: "Nothing over 5 MB here.") }
+        else if m.cloudUnsure.count > 0 { Empty(symbol: "icloud", title: "\(size(m.cloudUnsure.bytes)) may be freed", detail: "\(plural(m.cloudUnsure.count, "large file")) \(m.cloudUnsure.count == 1 ? "is" : "are") here and in iCloud Drive. Purify asks iCloud about the largest before it offers to remove a copy.", action: ("Ask iCloud", { Task { await m.askCloud() } })) }
+        else { Empty(symbol: "checkmark.icloud", title: "Nothing to free", detail: "No file over 20 MB is both in iCloud and on this Mac.") }
     }
     func flip(_ p: String) { if chosen.remove(p) == nil { chosen.insert(p) } }
 }

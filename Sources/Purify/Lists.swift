@@ -25,10 +25,10 @@ struct JunkView: View {
     }
     func row(_ i: JunkItem, _ g: JunkGroup, _ items: [Model.Item], can: @escaping (Model.Item) -> Bool) -> some View {
         let x = m.item(i), on = m.binding(x, among: items, can: can), ok = g.id != "trash" && can(x)
-        return Row(picked: on.wrappedValue, path: i.path, tap: ok ? { m.tap(x, among: items, can: can) } : nil) {
+        return Row(picked: on.wrappedValue, path: i.path, ask: Question(x, home: m.home), tap: ok ? { m.tap(x, among: items, can: can) } : nil) {
             if g.id == "trash" { Picture(name: "trash", size: 28) }
             else { Toggle("Remove \(i.title)", isOn: on).toggleStyle(.tick).labelsHidden().disabled(!ok); ItemPicture(path: i.path) }
-            TwoLines(title: i.title, detail: m.blocker(i).map { "\($0) is open. Quit it first." } ?? i.why)
+            TwoLines(title: i.title, detail: m.blocker(i).map { "\($0) is open. Quit it first." } ?? (i.safety == .review ? i.why : ""), full: i.why)
             Spacer(minLength: 8)
             if g.id == "trash" { Button("Open Trash") { NSWorkspace.shared.open(URL(fileURLWithPath: i.path)) }.buttonStyle(.quiet) } else { SafetyTag(safety: i.safety) }
             RowBytes(value: i.bytes)
@@ -62,7 +62,7 @@ struct BigFilesView: View {
     }
     func file(_ f: FileRecord, _ i: Model.Item, _ items: [Model.Item]) -> some View {
         let on = m.binding(i, among: items)
-        return Row(picked: on.wrappedValue, path: i.path, tap: { m.tap(i, among: items) }) {
+        return Row(picked: on.wrappedValue, path: i.path, ask: Question(i, home: m.home), tap: { m.tap(i, among: items) }) {
             Toggle("Remove \(i.title)", isOn: on).toggleStyle(.tick).labelsHidden()
             Image(nsImage: NSWorkspace.shared.icon(forFile: i.path)).resizable().frame(width: 30, height: 30)
             TwoLines(title: i.title, detail: shortPath((i.path as NSString).deletingLastPathComponent, home: m.home), full: i.path)
@@ -234,7 +234,7 @@ struct AppsView: View {
     }
     func app(_ a: AppInfo) -> some View {
         let open = m.isOpen(a), clean = a.cleanable.reduce(0) { $0 + $1.bytes }
-        return Row(tap: { withAnimation(.easeOut(duration: 0.15)) { m.openApp = m.openApp == a.id ? nil : a.id } }) {
+        return Row(ask: Question(app: a.name, path: a.path, id: a.path), tap: { withAnimation(.easeOut(duration: 0.15)) { m.openApp = m.openApp == a.id ? nil : a.id } }) {
             Image(nsImage: NSWorkspace.shared.icon(forFile: a.path)).resizable().frame(width: 36, height: 36)
             TwoLines(title: a.name, detail: open ? "Open now" : a.lastUsed.map { "Last used \($0.formatted(.relative(presentation: .named)))" } ?? "Last use unknown", color: open ? .deep : .quiet)
             Spacer(minLength: 8)
@@ -255,16 +255,16 @@ struct AppsView: View {
                 Spacer()
             }.padding(.horizontal, Metric.row).padding(.top, 8).padding(.bottom, open ? 4 : 8)
             if open { Text("Quit \(a.name) first. Clearing files while it runs could break it.").font(.system(size: 12)).foregroundStyle(Color.buoy).padding(.horizontal, Metric.row).padding(.bottom, 8) }
-            ForEach(items) { i in if let p = a.parts.first(where: { $0.path == i.path && $0.canPick }) { part(p, i, items, open) } }
-            ForEach(a.parts.filter { !$0.canPick }) { p in part(p, m.item(p, of: a), items, open) }
+            ForEach(items) { i in if let p = a.parts.first(where: { $0.path == i.path && $0.canPick }) { part(p, of: a, i, items, open) } }
+            ForEach(a.parts.filter { !$0.canPick }) { p in part(p, of: a, m.item(p, of: a), items, open) }
             Row(path: a.path) { Color.clear.frame(width: 18, height: 18); TwoLines(title: "The app itself", detail: shortPath(a.path, home: m.home)); Spacer(minLength: 8); RowBytes(value: a.bytes) }
         }.padding(6).background(Color.soft.opacity(0.55), in: RoundedRectangle(cornerRadius: 12)).padding(.leading, 50).padding(.bottom, 10)
     }
-    func part(_ p: AppPart, _ i: Model.Item, _ items: [Model.Item], _ open: Bool) -> some View {
+    func part(_ p: AppPart, of a: AppInfo, _ i: Model.Item, _ items: [Model.Item], _ open: Bool) -> some View {
         let on = m.binding(i, among: items)
-        return Row(picked: p.canPick && on.wrappedValue, path: p.path, tap: open || !p.canPick ? nil : { m.tap(i, among: items) }) {
+        return Row(picked: p.canPick && on.wrappedValue, path: p.path, ask: Question(id: p.path, title: "\(a.name): \(p.title)", facts: p.why.contains("doesn't recognise") ? "" : "Files that the app \(a.name) keeps.\nName: \(p.title)\nNote: \(p.why)", written: p.why, safety: p.canPick ? p.safety : nil), tap: open || !p.canPick ? nil : { m.tap(i, among: items) }) {
             if p.canPick { Toggle("Remove \(p.title)", isOn: on).toggleStyle(.tick).labelsHidden().disabled(open) } else { Image(systemName: "lock").font(.system(size: 11)).foregroundStyle(Color.quiet).frame(width: 18) }
-            TwoLines(title: p.title, detail: p.why, full: ([p.why, p.path] + i.also.map(\.path)).joined(separator: "\n"))
+            TwoLines(title: p.title, detail: p.canPick && p.safety != .review ? "" : p.why, full: ([p.why, p.path] + i.also.map(\.path)).joined(separator: "\n"))
             Spacer(minLength: 8); SafetyTag(safety: p.safety, keep: !p.canPick); RowBytes(value: i.total)
         }
     }
@@ -291,9 +291,12 @@ struct StartupView: View {
         let items = list.filter { advice == .leftover && !$0.forAllUsers }.map { Model.Item(path: $0.file, title: "Startup item: \($0.title)", detail: "", bytes: 4096, source: "Startup items") }
         if !list.isEmpty {
             GroupTitle(title: title, detail: detail) { if !items.isEmpty { SelectAll(items: items) } }
-            ForEach(list) { s in
+            // The same program is often listed several times, so it gets one line. Leftovers stay apart, because each can be removed.
+            let shown = advice == .leftover ? list.map { [$0] } : Dictionary(grouping: list) { $0.title + $0.why }.values.sorted { ($0[0].title, $0[0].file) < ($1[0].title, $1[0].file) }
+            ForEach(shown, id: \.first!.file) { same in
+                let s = same[0]
                 let i = items.first { $0.path == s.file }
-                Row(picked: i != nil && m.isPicked(s.file), path: s.file, tap: i.map { i in { m.tap(i, among: items) } }) {
+                Row(picked: i != nil && m.isPicked(s.file), path: s.file, ask: Question(id: s.file, title: s.title, facts: s.broken || s.app == nil ? "" : "A small program that runs in the background on a Mac.\nName: \(s.title)\nLabel: \(s.label)\nMade by: \(s.signer ?? "unknown")\nNote: \(s.why)", written: s.why), tap: i.map { i in { m.tap(i, among: items) } }) {
                     if let i { Toggle("Remove \(s.title)", isOn: m.binding(i, among: items)).toggleStyle(.tick).labelsHidden() }
                     if let a = s.app { Picture(name: s.title, app: a, size: 32) }
                     else if !s.broken, let n = Pictures.shared.hint(s.label) { Picture(name: n, size: 32) }
@@ -301,10 +304,10 @@ struct StartupView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(s.title).font(.system(size: 13.5, weight: .medium)).foregroundStyle(Color.ink).lineLimit(1)
                         Text(s.why).font(.system(size: 12)).foregroundStyle(Color.quiet).lineLimit(2)
-                        Text(s.signer.map { "Signed by \($0). \(s.label)" } ?? s.label).font(.system(size: 11)).foregroundStyle(Color.quiet.opacity(0.75)).lineLimit(1).truncationMode(.middle)
-                    }.help(s.program)
+                        Text(same.count > 1 ? "Listed \(same.count) times" : s.signer.map { "Signed by \($0). \(s.label)" } ?? s.label).font(.system(size: 11)).foregroundStyle(Color.quiet.opacity(0.75)).lineLimit(1).truncationMode(.middle)
+                    }.help(same.map(\.file).joined(separator: "\n"))
                     Spacer(minLength: 8)
-                    Text(s.runsAtLogin ? "Starts by itself" : "Runs when needed").font(.system(size: 12)).foregroundStyle(Color.quiet).fixedSize()
+                    Text(same.contains { $0.runsAtLogin } ? "Starts by itself" : "Runs when needed").font(.system(size: 12)).foregroundStyle(Color.quiet).fixedSize()
                 }
             }
         }

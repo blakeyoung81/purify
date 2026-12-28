@@ -196,6 +196,30 @@ public final class Remover {
         }
     }
 
+    /// Notices items that left the Trash some other way.
+    public func recheck() {
+        for c in history.indices { for i in history[c].receipts.indices where history[c].receipts[i].state == .inTrash {
+            let r = history[c].receipts[i], now = Fingerprint(r.trashed)
+            if now?.inode != r.fingerprint.inode, FileManager.default.isReadableFile(atPath: (r.trashed as NSString).deletingLastPathComponent) { history[c].receipts[i].state = .missing }
+        } }
+        try? save()
+    }
+
+    /// Everything in the Trash of this home folder. nil when macOS doesn't let Purify look.
+    public static func trash(_ home: String) -> (count: Int, bytes: Int64)? {
+        guard let all = try? FileManager.default.contentsOfDirectory(atPath: home + "/.Trash") else { return nil }
+        let real = all.filter { $0 != ".DS_Store" }
+        return (real.count, real.isEmpty ? 0 : DiskIndex.scan(home + "/.Trash").root.bytes)
+    }
+    /// Permanent, like Finder's Empty Trash. Returns how many items macOS refused to delete.
+    public func emptyTrash() -> Int {
+        let dir = home + "/.Trash"
+        guard Fingerprint(dir)?.isFolder == true, let all = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return -1 }
+        let left = all.filter { n in (try? FileManager.default.removeItem(atPath: dir + "/" + n)) == nil }.count
+        recheck()
+        return left
+    }
+
     private func update(_ id: UUID, _ only: UUID?, _ act: (inout Receipt) -> String?) -> [Refusal] {
         guard let c = history.firstIndex(where: { $0.id == id }) else { return [] }
         var out: [Refusal] = []

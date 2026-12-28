@@ -46,58 +46,22 @@ struct OverviewView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(alignment: .center, spacing: 36) {
-                    Glass(space: m.space, recover: m.suggestedBytes).frame(width: 132, height: 212)
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(size(m.space.free)).font(.system(size: 60, weight: .semibold)).tracking(-2).monospacedDigit().foregroundStyle(Color.ink)
-                            Text("free").font(.system(size: 24, weight: .medium)).foregroundStyle(Color.quiet)
+        VStack(spacing: 0) {
+            PageHeader(title: "What fills your disk", detail: "The disk as a glass. The surface is how full it is. The short mark is where it could drop to if you clear what is safe.")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    HStack(spacing: 30) {
+                        Glass(space: m.space, recover: m.suggestedBytes).frame(width: 116, height: 188)
+                        VStack(alignment: .leading, spacing: 18) {
+                            HStack(alignment: .firstTextBaseline, spacing: 9) {
+                                Text(size(m.space.free)).font(.system(size: 46, weight: .light)).tracking(-1).monospacedDigit().foregroundStyle(Color.ink)
+                                Text("free of \(size(m.space.total))").font(.system(size: 15)).foregroundStyle(Color.quiet)
+                            }
+                            breakdown
                         }
-                        Text("of \(size(m.space.total))" + (m.space.free < m.space.total / 20 ? ". Your disk is nearly full." : "")).font(.system(size: 14)).foregroundStyle(Color.quiet).padding(.top, 2)
-                        action.padding(.top, 24)
-                    }
-                    Spacer(minLength: 0)
-                }.padding(.bottom, 10)
-                if m.phase == .ready { breakdown.padding(18).pane(); places; growth; protection.padding(18).frame(maxWidth: .infinity, alignment: .leading).pane() }
-                else if case .idle = m.phase { places }
-            }.padding(.horizontal, Metric.gutter).padding(.top, Metric.top + 8).padding(.bottom, m.chosen.isEmpty ? 40 : 104)
-        }
-    }
-
-    @ViewBuilder var action: some View {
-        switch m.phase {
-        case .idle:
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 10) {
-                    Button("Smart Scan") { m.screen = .smart; Task { await m.smartScan() } }.buttonStyle(.primaryLarge).keyboardShortcut(.defaultAction)
-                    Button("Just look around") { Task { await m.scan() } }.buttonStyle(.quiet)
-                }
-                Text("The scan only reads. Nothing is chosen or removed until you say so.").font(.system(size: 13)).foregroundStyle(Color.quiet)
-                Button("For a complete scan, turn on Full Disk Access") { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles")!) }
-                    .buttonStyle(.plain).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.deep)
-            }
-        case .working(let what):
-            VStack(alignment: .leading, spacing: 10) {
-                Text("\(what), \(m.progress.files.formatted()) files so far").font(.system(size: 13)).monospacedDigit().foregroundStyle(Color.ink)
-                ProgressBar().frame(maxWidth: 340)
-                Text(shortPath(m.progress.current, home: m.home)).font(.system(size: 12)).foregroundStyle(Color.quiet).lineLimit(1).truncationMode(.middle).frame(maxWidth: 340, alignment: .leading)
-                Button("Stop") { m.stop() }.buttonStyle(.quiet)
-            }
-        case .ready:
-            if !m.smartRan {
-                VStack(alignment: .leading, spacing: 12) {
-                    Button("Smart Scan") { m.screen = .smart; Task { await m.smartScan() } }.buttonStyle(.primaryLarge)
-                    Text(m.suggestedBytes > 0 ? "At least \(size(m.suggestedBytes)) is safe to clear." : "Gathers what is safe to clear in one place.").font(.system(size: 13)).foregroundStyle(Color.quiet)
-                }
-            } else if m.safeItems.isEmpty {
-                Text("Nothing rebuilds itself right now. Quit your open apps and scan again to see more, or look through the lists below.").font(.system(size: 13)).foregroundStyle(Color.quiet).frame(maxWidth: 400, alignment: .leading)
-            } else {
-                VStack(alignment: .leading, spacing: 12) {
-                    Button("Review \(size(m.safeItems.reduce(0) { $0 + $1.total })) that is safe to clear") { for i in m.safeItems { m.set(i, true) }; m.reviewing = true }.buttonStyle(.primaryLarge)
-                    Text("Closed apps make these files again by themselves.").font(.system(size: 13)).foregroundStyle(Color.quiet)
-                }
+                    }.padding(22).pane()
+                    growth; notes
+                }.padding(.horizontal, Metric.gutter - 10).padding(.top, 4).padding(.bottom, m.chosen.isEmpty ? 40 : 104)
             }
         }
     }
@@ -138,39 +102,27 @@ struct OverviewView: View {
         }
     }
 
-    var places: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 4), spacing: 14) {
-            card(.junk, m.bytes(for: .junk).map { size($0) }, "Caches, build files, logs and installers")
-            card(.ai, m.bytes(for: .ai).map { size($0) }, "Conversations, models and old versions")
-            card(.downloads, m.bytes(for: .downloads).map { size($0) }, m.phase == .ready ? plural(m.downloads.count, "item") : "By the app they came from")
-            card(.big, m.bytes(for: .big).map { size($0) }, m.phase == .ready ? "\(plural(m.big.count, "file")) over 100 MB" : "Your own files over 100 MB")
-            card(.duplicates, m.duplicates.map { size($0.reduce(0) { $0 + $1.frees }) }, m.duplicates.map { "\(plural($0.count, "set")) of exact copies" } ?? "Compares file contents")
-            card(.photos, m.allSets.map { size($0.reduce(0) { $0 + $1.extraBytes }) }, m.allSets.map { "\(plural($0.count, "set")) that look alike" } ?? "Bursts, retakes and edited copies")
-            card(.apps, m.apps.map { plural($0.count, "app") }, "With the files each one keeps")
-            card(.startup, m.phase == .ready ? plural(m.startup.count, "item") : nil, "Programs that run in the background")
-        }
-    }
-    func card(_ s: Screen, _ value: String?, _ detail: String) -> some View { ScreenCard(screen: s, value: value ?? (m.phase == .ready ? "Not checked" : "Not scanned"), detail: detail) { m.screen = s } }
-
-    @ViewBuilder var protection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if !m.health.isEmpty {
-                Text("Mac protection").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.ink)
-                HStack(spacing: 24) {
-                    ForEach(m.health) { c in
-                        Button { URL(string: c.settings).map { _ = NSWorkspace.shared.open($0) } } label: {
-                            HStack(spacing: 7) {
-                                Image(systemName: c.ok == true ? "checkmark.circle.fill" : c.ok == false ? "exclamationmark.circle.fill" : "questionmark.circle").foregroundStyle(c.ok == true ? Color.deep : c.ok == false ? Color.buoy : .quiet)
-                                Text("\(c.title) \(c.ok == true ? "on" : c.ok == false ? "off" : "unknown")").foregroundStyle(Color.ink).fixedSize()
-                            }.font(.system(size: 13)).contentShape(Rectangle())
-                        }.buttonStyle(.plain).help("\(c.detail). Click to open System Settings.")
-                    }
-                }
-            }
+    @ViewBuilder var notes: some View {
             let notes = [m.space.reclaimable > 0 ? "macOS can clear another \(size(m.space.reclaimable)) by itself when it needs to." : nil,
                          m.snapshots > 0 ? "Time Machine is keeping \(plural(m.snapshots, "snapshot")) on this disk, so deleted files can take up to a day to free their space." : nil,
                          (m.index?.unreadable.isEmpty ?? true) ? nil : "\(plural(m.index!.unreadable.count, "folder")) could not be read, so totals may be a little low."].compactMap { $0 }
             if !notes.isEmpty { Text(notes.joined(separator: " ")).font(.system(size: 12)).foregroundStyle(Color.quiet).lineLimit(4) }
+    }
+}
+
+/// macOS's own protections, as small lights.
+struct HealthStrip: View {
+    @EnvironmentObject var m: Model
+    var body: some View {
+        HStack(spacing: 22) {
+            ForEach(m.health) { c in
+                Button { URL(string: c.settings).map { _ = NSWorkspace.shared.open($0) } } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: c.ok == true ? "checkmark.circle.fill" : c.ok == false ? "exclamationmark.circle.fill" : "questionmark.circle").foregroundStyle(c.ok == true ? Safety.rebuilds.color : c.ok == false ? Color.buoy : .quiet)
+                        Text(c.ok == false ? "\(c.title) is off" : c.title).foregroundStyle(c.ok == false ? Color.ink : .quiet).fixedSize()
+                    }.font(.system(size: 13)).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("\(c.detail). Click to open System Settings.")
+            }
         }
     }
 }

@@ -2,6 +2,7 @@
 #define CBULK_H
 #include <stdint.h>
 #include <sys/types.h>
+#include "match.h"
 
 typedef struct {
     const char *name;

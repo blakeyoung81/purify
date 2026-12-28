@@ -3,8 +3,9 @@ import SwiftUI
 import PurifyCore
 
 enum Screen: String, CaseIterable, Identifiable {
-    case overview = "Overview", smart = "Smart Scan", junk = "Caches and junk", ai = "AI tools", downloads = "Downloads", big = "Big files", duplicates = "Duplicates", photos = "Photos and videos", cloud = "iCloud copies"
-    case map = "Disk map", apps = "Apps", startup = "Startup items", speed = "Speed", permissions = "Permissions", history = "Cleanup history"
+    case overview = "What fills your disk", smart = "Smart Scan", junk = "Caches and junk", ai = "AI tools", downloads = "Downloads", big = "Big files", duplicates = "Duplicates", photos = "Photos and videos", cloud = "Cloud"
+    case map = "Disk map", apps = "Apps", startup = "Startup items", speed = "Right now", permissions = "Permissions", history = "Cleanup history"
+    case malware = "Malware", privacy = "Browser traces", updates = "App updates", upkeep = "Repairs"
     var id: String { rawValue }
     var symbol: String {
         switch self {
@@ -23,16 +24,43 @@ enum Screen: String, CaseIterable, Identifiable {
         case .speed: "gauge.with.dots.needle.67percent"
         case .permissions: "hand.raised.fill"
         case .history: "clock.arrow.circlepath"
+        case .malware: "shield.lefthalf.filled"
+        case .privacy: "eye.slash.fill"
+        case .updates: "arrow.triangle.2.circlepath"
+        case .upkeep: "wrench.adjustable.fill"
         }
     }
     /// Pages that work without a disk scan.
-    var needsScan: Bool { ![.overview, .smart, .history, .speed, .permissions].contains(self) }
+    var needsScan: Bool { ![.history, .speed, .permissions, .malware, .privacy, .updates, .upkeep].contains(self) }
 }
 
 enum Phase: Equatable { case idle, working(String), ready }
 
 @MainActor final class Model: ObservableObject {
-    @Published var screen: Screen = .overview
+    /// The page shown. Setting it opens the page itself, not its section.
+    @Published var screen: Screen = .smart { didSet { inside = true } }
+    @Published var inside = false
+    @Published var malware: Malware.Report?
+    @Published var malwareProgress: Malware.Progress?
+    @Published var malwareSource: (version: String, count: Int, updated: Date?)?
+    @Published var malwareEverything = false
+    @Published var traces: [Trace] = []
+    @Published var updates: Updates.Answer?
+    @Published var checkingUpdates = false
+    @Published var installing: [String: String] = [:]
+    @Published var updateTrouble: [String: String] = [:]
+    @Published var updated: Set<String> = []
+    @Published var chores: [String: ChoreState] = [:]
+    @Published var net: NetworkSpeed?
+    @Published var testingNet = false
+    @Published var clouds: [CloudService] = []
+    /// The service shown on the Cloud page. Empty for iCloud.
+    @Published var cloudTab = ""
+    @Published var cloudAsk: Double?
+    @Published var trash: (count: Int, bytes: Int64)?
+    @Published var emptying = false
+    enum ChoreState: Equatable { case running, ended(Upkeep.Outcome) }
+    private var malwareCancel = CancelFlag()
     @Published var phase: Phase = .idle
     @Published var progress = ScanProgress()
     @Published var space = DiskSpace.now()
@@ -131,13 +159,17 @@ enum Phase: Equatable { case idle, working(String), ready }
             (AITools(home: home, index: index).scan(), Downloads.scan(home: home, index: index), CloudCopies.scan(home: home, index: index), Growths.update(index, file: sizes), sample ? 0 : LocalSnapshots.timeMachine())
         }.value
         guard !flag.isCancelled else { return }
+        clouds = await Task.detached { Clouds.scan(home: home, index: index) }.value; trash = await Task.detached { Remover.trash(home) }.value
+        UserDefaults.standard.set(index.root.fileCount, forKey: "files" + (sample ? "Sample" : ""))
         self.index = index; (junk, big, startup, health) = r; (ai, downloads, cloud, grew, snapshots) = more
         cloudUnsure = CloudCopies.unconfirmed(home: home, index: index, known: cloud)
         space = DiskSpace.now(home); scannedAt = Date(); phase = .ready
         let found = await Task.detached { Apps.scan(folders: folders, home: home, index: index, running: running) }.value
         if !flag.isCancelled { apps = found }
     }
-    func stop() { cancel.cancel(); cancel = CancelFlag();   // a fresh flag, so the next search is not stopped too
+    /// How far the disk scan is, judged by how many files there were last time.
+    var scanPart: Double? { let was = UserDefaults.standard.integer(forKey: "files" + (isSample ? "Sample" : "")); return was > 0 ? min(0.96, Double(progress.files) / Double(was)) : nil }
+    func stop() { cancel.cancel(); malwareCancel.cancel(); malwareProgress = nil; cancel = CancelFlag();   // a fresh flag, so the next search is not stopped too
         phase = index == nil ? .idle : .ready; duplicateProgress = nil; photoProgress = nil }
 
     func findDuplicates() async {
@@ -180,13 +212,89 @@ enum Phase: Equatable { case idle, working(String), ready }
         permissionsRead = true
     }
     /// Drops the copies on this Mac. The files stay in iCloud, so this is not a removal and needs no Trash.
-    func removeDownloads(_ paths: Set<String>) async {
+    func removeDownloads(_ paths: Set<String>, service: Bool = false) async {
         cloudBusy = true; defer { cloudBusy = false }
-        let r = await Task.detached { Dictionary(uniqueKeysWithValues: paths.map { ($0, CloudCopies.removeDownload($0)) }) }.value
+        let r = await Task.detached { Dictionary(uniqueKeysWithValues: paths.map { ($0, service ? Clouds.removeDownload($0) : CloudCopies.removeDownload($0)) }) }.value
         let failed = r.compactMap { k, v in v.map { (k, $0) } }
         cloud.removeAll { c in r[c.path] != nil && !failed.contains { $0.0 == c.path } }
         if let f = failed.first { notice = "\(plural(failed.count, "file")) stayed on this Mac. \((f.0 as NSString).lastPathComponent): \(f.1)" }
         space = DiskSpace.now(home)
+    }
+
+    // MARK: protection, updates and repairs
+
+    func scanMalware() async {
+        guard malwareProgress == nil else { return }
+        malwareProgress = .init(); malwareCancel = CancelFlag()
+        let flag = malwareCancel, home = home, folders = appFolders, sample = isSample, all = malwareEverything, file = support + "/checked.plist"
+        let r = await Task.detached(priority: .userInitiated) { () -> (Malware.Report, (String, Int, Date?))? in
+            guard let s = Malware.source() else { return nil }
+            let apps = Apps.bundles(in: folders), startup = Startup.scan(home: home, system: !sample, apps: apps)
+            let r = Malware.scan(home: home, everything: all, apps: apps.map(\.path), startup: startup, source: s, sample: sample, memory: .load(file), cancel: flag) { p in Task { @MainActor in if self.malwareProgress != nil, !flag.isCancelled { self.malwareProgress = p } } }
+            if !flag.isCancelled { try? FileManager.default.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true); r.memory.save(file) }
+            return (r, (s.version, s.rules.count, s.updated))
+        }.value
+        if flag.isCancelled { return }
+        malwareProgress = nil
+        guard let r else { notice = "The malware rules on this Mac can't be read, so nothing was checked."; return }
+        malwareSource = r.1; malware = r.0; malware?.findings.removeAll { isKept($0.remove) }
+        readTraces()
+    }
+    func stopMalware() { malwareCancel.cancel(); malwareProgress = nil }
+    func item(_ f: Finding) -> Item { Item(path: f.remove, title: f.title, detail: f.why, bytes: f.bytes, source: Screen.malware.rawValue, safety: .review) }
+    var threats: [Finding] { malware?.findings.filter { $0.level == .threat } ?? [] }
+
+    func readTraces() {
+        let home = home, folders = appFolders
+        Task { traces = await Task.detached { Traces.scan(home: home, apps: Apps.bundles(in: folders)) }.value }
+    }
+    func item(_ t: Trace) -> Item { Item(path: t.path, title: t.kind.rawValue, detail: t.why, bytes: t.bytes - t.also.reduce(0) { $0 + $1.bytes }, source: Screen.privacy.rawValue, safety: .review, also: t.also) }
+
+    func checkUpdates() async {
+        guard !checkingUpdates else { return }
+        checkingUpdates = true; updateTrouble = [:]; updated = []; defer { checkingUpdates = false }
+        let folders = appFolders, list = home + "/.purify/cask.json", sample = isSample
+        updates = await Task.detached { let a = Updates.installed(Apps.bundles(in: folders)); await Pictures.shared.setApps(a.map { ($0.path, $0.id) }); return sample ? await Updates.find(a, casks: URL(fileURLWithPath: list)) : await Updates.find(a) }.value
+    }
+    func install(_ u: AppUpdate) async {
+        guard installing[u.app] == nil, !updated.contains(u.app) else { return }
+        running = .current()
+        if running.ids[u.bundleID.lowercased()] != nil { updateTrouble[u.app] = "\(u.name) is open. Quit it first."; return }
+        updateTrouble[u.app] = nil; installing[u.app] = "Starting"; defer { installing[u.app] = nil }
+        remover.hold = { p in RunningApps.current().using(p.path).map { "\($0) is open. Quit it first." } }
+        let key = Bundle(path: u.app)?.infoDictionary?["SUPublicEDKey"] as? String
+        do { try await Updates.install(u, key: key, remover: remover) { s in Task { @MainActor in if self.installing[u.app] != nil { self.installing[u.app] = s } } }; updated.insert(u.app) }
+        catch { updateTrouble[u.app] = (error as? Updates.Trouble)?.why ?? error.localizedDescription }
+        refresh()
+    }
+    var newVersions: [AppUpdate] { updates?.updates.filter { !updated.contains($0.app) } ?? [] }
+
+    func run(_ c: Chore) async {
+        guard chores[c.id] != .running else { return }
+        chores[c.id] = .running
+        let r = await Task.detached { Upkeep.run(c) }.value
+        chores[c.id] = r == .stopped ? nil : .ended(r); space = DiskSpace.now(home)
+    }
+    func testNet() async {
+        guard !testingNet else { return }
+        testingNet = true; net = await Task.detached { NetworkSpeed.measure() }.value; testingNet = false
+        if net == nil { notice = "The speed could not be measured. Check that the Mac is online." }
+    }
+    func askCloud() async {
+        guard let index, cloudAsk == nil else { return }
+        cloudAsk = 0
+        let home = home, known = cloud, flag = cancel
+        cloud = await Task.detached { CloudCopies.ask(home: home, index: index, known: known, cancel: flag) { p in Task { @MainActor in if self.cloudAsk != nil { self.cloudAsk = p } } } }.value
+        cloudUnsure = CloudCopies.unconfirmed(home: home, index: index, known: cloud); cloudAsk = nil
+        if cloud.count == known.count { notice = "iCloud didn't confirm any of the largest files, so they all stay." }
+    }
+    /// Permanent. Only called after the person confirmed it.
+    func emptyTrash() async {
+        emptying = true; defer { emptying = false }
+        let remover = remover, left = await Task.detached { remover.emptyTrash() }.value
+        if left < 0 { NSWorkspace.shared.open(URL(fileURLWithPath: home + "/.Trash")); notice = "macOS keeps the Trash private. Empty it in Finder, or turn on Full Disk Access for Purify." }
+        else if left > 0 { notice = "\(plural(left, "item")) could not be deleted, usually because an app is still using \(left == 1 ? "it" : "them")." }
+        refresh()
     }
 
     // MARK: things to leave alone
@@ -278,9 +386,11 @@ enum Phase: Equatable { case idle, working(String), ready }
         let flag = cancel
         while apps == nil, !flag.isCancelled { try? await Task.sleep(for: .milliseconds(200)) }
         smartRan = true
+        async let shield: Void = malware == nil || again ? scanMalware() : ()
         for i in safeItems { set(i, true) }
         if duplicates == nil { await findDuplicates() }
         if photos == nil, !flag.isCancelled { await findPhotos() }
+        await shield
     }
     func item(_ i: JunkItem) -> Item { Item(path: i.path, title: i.title, detail: i.why, bytes: i.bytes, source: Screen.junk.rawValue, safety: i.safety) }
     func item(_ p: AppPart, of a: AppInfo) -> Item { Item(path: p.path, title: "\(a.name): \(p.title.prefix(1).lowercased() + p.title.dropFirst())", detail: p.why, bytes: p.bytes, source: Screen.apps.rawValue, safety: p.safety) }
@@ -371,7 +481,7 @@ enum Phase: Equatable { case idle, working(String), ready }
         refresh()
         if let l = lastResult, let now = history.first(where: { $0.id == l.done.id }) { lastResult = (now, l.refused) }
     }
-    private func refresh() { history = remover.history; space = DiskSpace.now(home) }
+    private func refresh() { let home = home; Task { trash = await Task.detached { Remover.trash(home) }.value }; history = remover.history; space = DiskSpace.now(home) }
 
     private func forget(_ gone: Set<String>) {
         picks = picks.filter { p in !gone.contains(p.key) && !gone.contains { p.key.hasPrefix($0 + "/") } }
@@ -385,7 +495,7 @@ enum Phase: Equatable { case idle, working(String), ready }
         }
         photos = photos?.compactMap { s in let c = s.shots.filter { left($0.path) }; return c.count > 1 ? PhotoSet(shots: c) : nil }
         videos = videos?.compactMap { s in let c = s.shots.filter { left($0.path) }; return c.count > 1 ? PhotoSet(shots: c) : nil }
-        startup = startup.filter { left($0.file) }
+        startup = startup.filter { left($0.file) }; traces = traces.filter { left($0.path) }; malware?.findings.removeAll { !left($0.remove) }
         apps = apps?.filter { left($0.path) }.map { a in
             let related = a.related.filter { left($0.path) }, parts = a.parts.filter { left($0.path) }
             return AppInfo(path: a.path, name: a.name, bundleID: a.bundleID, version: a.version, bytes: a.bytes, lastUsed: a.lastUsed, fromAppStore: a.fromAppStore, isRunning: a.isRunning,
@@ -404,6 +514,7 @@ enum Phase: Equatable { case idle, working(String), ready }
         case .big: big.isEmpty ? nil : big.reduce(0) { $0 + $1.bytes }
         case .duplicates: duplicates?.reduce(0) { $0 + $1.frees }
         case .photos: allSets?.reduce(0) { $0 + $1.extraBytes }
+        case .privacy: traces.isEmpty ? nil : traces.reduce(0) { $0 + $1.bytes }
         case .history: history.isEmpty ? nil : history.reduce(0) { $0 + $1.bytesInTrash }
         default: nil
         }

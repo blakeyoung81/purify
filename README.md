@@ -6,21 +6,28 @@ Build it with `./scripts/package.sh` (needs Xcode, macOS 14 or later), then open
 
 ## What it does
 
-- **Overview**: the disk as a glass of water, with a line where the level would drop to after clearing what is safe.
-- **Smart Scan**: one list of what is safe to clear, already ticked for you to review. Your own big files, duplicates and unused apps are listed separately and never ticked.
-- **Caches and junk**: every item is tagged Rebuilds itself, Downloads again or Check first. Items of open apps are locked.
-- **AI tools**: conversations, models and old versions kept by coding assistants and local model runners. Conversations are listed by title and age, and never ticked for you.
-- **Downloads**: sorted by the app or site they came from.
-- **iCloud copies**: frees the local copy of files that macOS confirms are safe in iCloud. If it can't confirm that, nothing is offered.
-- **Duplicates, Photos and videos**: exact copies and near-identical shots. Select extras keeps the newest or the best, and one always stays.
-- **Apps**: what each app keeps, part by part. Smart clean selects only what the app can make or download again.
-- **Startup items**: what each one is for, grouped into leftovers, your choice and keep.
-- **Speed**: memory, processor, battery, heat and network, with the busiest apps and a menu bar view. There is no "free up memory" button, because macOS fills it again at once.
-- **Permissions**: which apps can use your files, screen, camera and microphone. Purify only reads the list.
-- **Always leave this alone**: right-click any item and Purify won't suggest or remove it again.
-- **Big files, Disk map**: tick files, folders or map tiles. Shift-click selects a range, and Select all is on every list.
-- Folders get an emoji or the real app icon. Unknown names are matched by Apple's on-device model, so nothing leaves the Mac.
-- **Cleanup history**: put items back, or delete for good only what Purify itself moved to the Trash.
+Nine icons, each with one picture, a few words and one round button. The lists are a click further in.
+
+- **Smart Scan**: what is safe to clear, ready to review, next to malware, startup items, clutter and updates. Your own files are only suggested, never ticked.
+- **Cleanup**: caches, logs, build files, installers, and what AI tools keep (conversations, models, old versions). A green dot rebuilds itself, a yellow one downloads again, a pink one needs your judgement. Items of open apps are locked. You can also empty the Trash.
+- **Protection**: a malware scan, browser history, cookies and old tabs, and which apps can use your files, screen, camera and microphone.
+- **Speed**: memory, processor, battery, heat, network and the busiest apps, startup items with what each is for, an internet speed test, and small repairs such as rebuilding search. A cleaning mode turns the screen black and ignores the keys.
+- **Apps**: what each app keeps, part by part, a clean uninstall, and updates from the App Store, the makers and Homebrew's list.
+- **Clutter**: downloads by where they came from, big files, exact copies, and photos and videos that look alike.
+- **Disk**: a map of everything, and what grew since last time.
+- **Cloud**: large files in iCloud, Google Drive, Dropbox, OneDrive, Box and others, without signing in. Copies on this Mac can go only when the service confirms it has the latest version.
+- **What is this?** on every item: Apple's model, on this Mac, says in a sentence or two what it is. It never decides what is safe. That comes from Purify's written rules, which are always shown.
+- **Cleanup history**: put items back, or delete for good. **Always leave this alone**, on right-click, keeps an item out of every suggestion.
+
+## What the malware scan can and can't do
+
+It reads the malware rules (XProtect) that Apple keeps up to date on every Mac, with Purify's own scanning engine. The rules are read where they are and are not part of this repository. It checks programs, scripts, startup items and downloads, and also points out apps that were changed after signing and startup items that behave oddly.
+
+It finds malware Apple already knows. It can't recognise brand-new threats, look inside unopened disk images and zip files, or watch in the background. It is a second look, not a replacement for macOS's own protection.
+
+## When it goes online
+
+Only when you press Check for updates, install an update, or test your internet speed. The update check asks the App Store about App Store apps, asks makers about their own apps, and downloads Homebrew's whole public list, so Homebrew never learns which apps you have. Apple and each maker see only the question about their own apps. An update is installed only if its signature matches the maker of the app you already have and Apple has approved it. The old version goes to the Trash. The speed test is Apple's own `networkQuality`.
 
 ## Glass and fire
 
@@ -32,7 +39,8 @@ The window is tinted glass over your desktop, with one colour per page. Removing
 - Refused: system folders, your main folders themselves, anything outside the home and Applications folders, and files that changed since the scan.
 - Right before each move it checks again that the app is closed and that the copy you are keeping is still there.
 - Scanning never downloads iCloud-only files.
-- The app contains no networking code.
+- Networking is limited to `Sources/PurifyCore/Updates.swift` and `NetworkSpeed`, and only runs when you ask.
+- Emptying the Trash and Delete for good are the only permanent actions, and both ask first.
 
 ## Build and test
 

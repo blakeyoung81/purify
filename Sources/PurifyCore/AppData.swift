@@ -62,7 +62,7 @@ public enum AppData {
     ]
     /// Apps whose folder is not named after them: folder under Application Support, and the names it answers to.
     static let aliases: [(folder: String, id: String)] = [("Google/Chrome", "com.google.chrome"), ("BraveSoftware/Brave-Browser", "com.brave.browser"),
-        ("Microsoft Edge", "com.microsoft.edgemac"), ("Code", "com.microsoft.vscode"), ("Firefox", "org.mozilla.firefox"), ("Anki2", "anki"), ("UnityHub", "unity hub")]
+        ("Microsoft Edge", "com.microsoft.edgemac"), ("Code", "com.microsoft.vscode"), ("Firefox", "org.mozilla.firefox"), ("Arc", "company.thebrowser.browser"), ("Dia", "company.thebrowser.dia"), ("Vivaldi", "com.vivaldi.vivaldi"), ("Anki2", "anki"), ("UnityHub", "unity hub")]
 
     public static func parts(of related: [AppInfo.Related], bundleID: String, index: DiskIndex) -> [AppPart] {
         var out: [AppPart] = []

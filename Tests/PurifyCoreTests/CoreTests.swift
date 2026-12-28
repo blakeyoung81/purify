@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import XCTest
 @testable import PurifyCore
 
@@ -307,5 +308,152 @@ final class CoreTests: XCTestCase {
         XCTAssertGreaterThan(v.memoryUsed, 0); XCTAssertLessThanOrEqual(v.memoryUsed, v.memoryTotal); XCTAssertGreaterThan(v.uptime, 0); XCTAssertFalse(m.busiest().isEmpty)
         XCTAssertEqual(Processes.owner("/Applications/A.app/Contents/Frameworks/H.app/Contents/MacOS/H").name, "A")
         XCTAssertEqual(Signer.of("/bin/ls"), "Apple")
+    }
+
+    // MARK: malware rules
+
+    private func hits(_ rules: String, _ data: [UInt8]) -> [String] { data.withUnsafeBytes { RuleSet(sources: [rules]).matches($0) } }
+    private func hits(_ rules: String, _ text: String) -> [String] { hits(rules, Array(text.utf8)) }
+    private func rule(_ strings: String, _ condition: String) -> String { "rule t { meta: a = \"b\" strings: \(strings)\n condition: \(condition)\n}\n" }
+
+    func testRuleStrings() {
+        XCTAssertEqual(hits(rule("$a = \"Hello\"", "$a"), "say Hello there"), ["t"])
+        XCTAssertEqual(hits(rule("$a = \"Hello\"", "$a"), "say hello there"), [])
+        XCTAssertEqual(hits(rule("$a = \"HeLLo\" nocase", "$a"), "say hEllO there"), ["t"])
+        XCTAssertEqual(hits(rule("$a = \"evil\" wide", "$a"), Array("xx".utf8) + "evil".utf8.flatMap { [$0, 0] }), ["t"])
+        XCTAssertEqual(hits(rule("$a = \"evil\" wide", "$a"), "evil"), [])
+        XCTAssertEqual(hits(rule("$a = \"evil\" wide ascii", "$a"), "evil"), ["t"])
+        XCTAssertEqual(hits(rule("$a = \"cat\" fullword", "$a"), "concatenate"), [])
+        XCTAssertEqual(hits(rule("$a = \"cat\" fullword", "$a"), "a cat."), ["t"])
+        XCTAssertEqual(hits(rule("$a = \"a\\x00b\\tc\"", "$a"), [97, 0, 98, 9, 99]), ["t"])
+    }
+    func testRuleBytes() {
+        let r = rule("$a = { 48 8d [1-3] 80 ( 34 | 35 08 ) ?? c? }", "$a")   // a wildcard, a gap and a choice
+        XCTAssertEqual(hits(r, [1, 0x48, 0x8d, 9, 9, 0x80, 0x34, 0x77, 0xc4]), ["t"])
+        XCTAssertEqual(hits(r, [1, 0x48, 0x8d, 9, 0x80, 0x35, 0x08, 0x77, 0xcf]), ["t"])
+        XCTAssertEqual(hits(r, [1, 0x48, 0x8d, 0x80, 0x34, 0x77, 0xc4]), [])
+        XCTAssertEqual(hits(r, [1, 0x48, 0x8d, 9, 9, 0x80, 0x34, 0x77, 0xd4]), [])
+        XCTAssertEqual(hits(rule("$a = { 01 02 [-] 05 06 }", "$a"), [1, 2] + [UInt8](repeating: 9, count: 5000) + [5, 6]), ["t"])
+        XCTAssertEqual(hits(rule("$a = { a? 79 ?? b8 }", "$a"), [0, 0xa7, 0x79, 1, 0xb8]), ["t"]); XCTAssertEqual(hits(rule("$a = { a? 79 ?? b8 }", "$a"), [0, 0xb7, 0x79, 1, 0xb8]), [])
+        XCTAssertEqual(hits(rule("$a = { 01 02 [2] 05 06 }", "$a"), [1, 2, 9, 9, 5, 6]), ["t"])
+        XCTAssertEqual(hits(rule("$a = { 01 02 [2] 05 06 }", "$a"), [1, 2, 9, 5, 6]), [])
+    }
+    func testRulePatterns() {
+        XCTAssertEqual(hits(rule("$a = /https?:\\/\\/[a-z0-9\\-\\.]+\\/curl\\/[a-f0-9]{8}/", "$a"), "get http://bad-site.test/curl/00ff00ff now"), ["t"])
+        XCTAssertEqual(hits(rule("$a = /https?:\\/\\/[a-z0-9\\-\\.]+\\/curl\\/[a-f0-9]{8}/", "$a"), "get http://bad-site.test/curl/00ff now"), [])
+        XCTAssertEqual(hits(rule("$a = /(\\$\\{[A-Z]{1}\\}){5,}/", "$a"), "x ${A}${B}${C}${D}${E}"), ["t"])
+        XCTAssertEqual(hits(rule("$a = /(\\$\\{[A-Z]{1}\\}){5,}/", "$a"), "x ${A}${B}${C}${D}"), [])
+    }
+    func testRuleConditions() {
+        let s = "$a1 = \"one1\" $a2 = \"two2\" $b1 = \"three\""
+        func ok(_ c: String, _ d: String = "one1 two2 one1") -> Bool { hits(rule(s, c), d) == ["t"] }
+        XCTAssertTrue(ok("any of them")); XCTAssertFalse(ok("all of them")); XCTAssertTrue(ok("all of ($a*)")); XCTAssertTrue(ok("2 of them")); XCTAssertFalse(ok("3 of them")); XCTAssertTrue(ok("1 of ($a1, $b1)"))
+        XCTAssertTrue(ok("#a1 == 2 and not $b1")); XCTAssertTrue(ok("(#a1 + #a2) > 2")); XCTAssertFalse(ok("(#a1 + #a2) > 3")); XCTAssertTrue(ok("$a1 at 0 and $a2 in (4..6)")); XCTAssertFalse(ok("$a2 at 0"))
+        XCTAssertTrue(ok("filesize < 1KB and filesize == 14")); XCTAssertFalse(ok("filesize > 1MB or $b1")); XCTAssertTrue(ok("($b1 or $a1) and $a2")); XCTAssertTrue(ok("uint16be(0) == 0x6f6e and uint8(uint8(3) - 0x31) == 0x6f"))
+        XCTAssertFalse(ok("uint32(900) == 0 or uint32(900) != 0"), "a read past the end is never true")
+        XCTAssertTrue(ok("for any of ($a*) : ($ at 0)")); XCTAssertFalse(ok("for all of ($a*) : ($ at 0)")); XCTAssertTrue(ok("for all i in (1..#a1 - 1) : (@a1[i] + 10 == @a1[i + 1])"))
+        XCTAssertTrue(ok("hash.sha256(0, 4) == \"\(sha("one1"))\"")); XCTAssertFalse(ok("hash.sha256(0, 5) == \"\(sha("one1"))\""))
+    }
+    private func sha(_ s: String) -> String { SHA256.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined() }
+    func testHelperRulesAndUnreadableRules() {
+        let set = RuleSet(sources: ["// note\nimport \"hash\"\nprivate rule small { condition: filesize < 9 }\nrule one : tag { strings: $a = \"abcd\" condition: small and $a }\nrule odd { condition: magic.type() == 3\n}\nrule two { condition: small }\nrule three { condition: odd }"])
+        XCTAssertEqual(set.count, 2); XCTAssertEqual(set.skipped, ["odd", "three"], "a rule that depends on a skipped one is skipped too")
+        XCTAssertEqual(Array("abcd".utf8).withUnsafeBytes { set.matches($0) }, ["one", "two"])
+        XCTAssertEqual(Array("abcdefghijkl".utf8).withUnsafeBytes { set.matches($0) }, [])
+    }
+    /// The harmless file every virus scanner is meant to recognise, checked with this Mac's own rules.
+    func testAppleRulesFindTheStandardTestFile() throws {
+        guard let s = Malware.source() else { throw XCTSkip("no rules on this Mac") }
+        XCTAssertGreaterThan(s.rules.count, 300); XCTAssertEqual(s.rules.skipped, [], "every rule should be readable")
+        let bad = home + "/Downloads/test.txt"
+        try FileManager.default.createDirectory(atPath: home + "/Downloads", withIntermediateDirectories: true)
+        let halves = ["X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD", "-ANTIVIRUS-TEST-FILE!$H+H*"]
+        try halves.joined().write(toFile: bad, atomically: true, encoding: .utf8)
+        try "an ordinary note".write(toFile: home + "/Downloads/note.txt", atomically: true, encoding: .utf8)
+        for all in [true, false] {
+            let r = Malware.scan(home: home, everything: all, apps: [], startup: [], source: s, sample: true)
+            XCTAssertEqual(r.findings.map(\.file), [bad]); XCTAssertEqual(r.findings.first?.level, .threat); XCTAssertEqual(r.checked, 2)
+        }
+    }
+
+    func testLongRulesFitOnASmallStack() {
+        // Apple's rules have "or" chains with well over a hundred parts, and background threads only have half a megabyte of stack.
+        let chain = (0..<4000).map { "filesize == \($0 + 10)" }.joined(separator: " or ")
+        var hit: [String] = []; let done = expectation(description: "read")
+        let t = Thread { let r = RuleSet(sources: ["rule long { condition: \(chain) or filesize == 3 }"]); hit = Data("abc".utf8).withUnsafeBytes { r.matches($0) }; done.fulfill() }
+        t.stackSize = 512 * 1024; t.start(); wait(for: [done], timeout: 60)
+        XCTAssertEqual(hit, ["long"])
+    }
+
+    // MARK: updates
+
+    private func app(_ folder: String, _ name: String, _ id: String, _ version: String, build: String? = nil) throws -> String {
+        let p = folder + "/" + name + ".app"
+        try fm.createDirectory(atPath: p + "/Contents", withIntermediateDirectories: true)
+        try (["CFBundleIdentifier": id, "CFBundleShortVersionString": version, "CFBundleVersion": build ?? version, "CFBundlePackageType": "APPL"] as NSDictionary).write(to: URL(fileURLWithPath: p + "/Contents/Info.plist"))
+        return p
+    }
+    func testVersionsCompareByNumber() {
+        XCTAssertTrue(Updates.newer("1.10", than: "1.9")); XCTAssertFalse(Updates.newer("1.9", than: "1.10")); XCTAssertFalse(Updates.newer("2.0", than: "2")); XCTAssertTrue(Updates.newer("02.09.02.65", than: "2.9.1.70")); XCTAssertFalse(Updates.newer("", than: "1"))
+    }
+    func testAppListMatching() throws {
+        let apps = home + "/Applications"
+        _ = try app(apps, "Paint", "com.a.paint", "1.0"); _ = try app(apps, "Notes Plus", "com.b.notes", "3.0"); _ = try app(apps, "Clash", "com.mine.clash", "1.0"); _ = try app(apps, "Rare", "com.c.rare", "1.0")
+        func cask(_ token: String, _ app: String, _ v: String, _ trash: String? = nil) -> [String: Any] { ["token": token, "version": v, "url": "https://x.test/\(token).zip", "homepage": "https://x.test", "sha256": "no_check", "artifacts": [["app": [app]]] + (trash.map { [["zap": [["trash": ["~/Library/Caches/" + $0]]]]] } ?? [])] }
+        let list = [cask("paint", "Paint.app", "1.2,77", "com.a.paint"), cask("paint@beta", "Paint.app", "9.0"), cask("notes-plus", "Notes Plus.app", "3.0"), cask("clash", "Clash.app", "5.0", "org.other.clash")]
+        let r = Updates.match(Updates.installed(Apps.bundles(in: [apps])), list)
+        XCTAssertEqual(r.updates.map(\.name), ["Paint"]); XCTAssertEqual(r.updates.first?.latest, "1.2"); XCTAssertNil(r.updates.first?.sha256)
+        XCTAssertEqual(r.unknown.sorted(), ["Clash", "Rare"], "an app that only shares its name with another is left alone")
+    }
+    func testMakerFeed() throws {
+        _ = try app(home + "/Applications", "Feed", "com.a.feed", "1.0", build: "100")
+        let a = Updates.installed(Apps.bundles(in: [home + "/Applications"]))[0]
+        func item(_ v: String, _ s: String, _ extra: String = "") -> String { "<item>\(extra)<enclosure url=\"https://x.test/\(s).zip\" sparkle:version=\"\(v)\" sparkle:shortVersionString=\"\(s)\" sparkle:edSignature=\"abc\"/></item>" }
+        func read(_ x: String) -> (update: AppUpdate?, known: Bool) { Updates.read(Data("<?xml version=\"1.0\"?><rss xmlns:sparkle=\"s\"><channel>\(x)</channel></rss>".utf8), for: a) }
+        let r = read(item("90", "0.9") + item("120", "1.2") + item("300", "3.0", "<sparkle:channel>beta</sparkle:channel>") + item("400", "4.0", "<sparkle:minimumSystemVersion>99.0</sparkle:minimumSystemVersion>"))
+        XCTAssertEqual(r.update?.latest, "1.2"); XCTAssertEqual(r.update?.signature, "abc"); XCTAssertTrue(r.known)
+        XCTAssertNil(read(item("100", "1.0")).update); XCTAssertFalse(read("").known)
+    }
+    func testInstallingAnUpdate() async throws {
+        let old = try app(home + "/Applications", "Paint", "com.a.paint", "1.0"), src = base + "/src", new = try app(src, "Paint", "com.a.paint", "1.2"), zip = base + "/paint.zip"
+        _ = Health.run("/usr/bin/ditto", ["-ck", "--keepParent", new, zip])
+        func version() -> String? { (NSDictionary(contentsOfFile: old + "/Contents/Info.plist"))?["CFBundleShortVersionString"] as? String }
+        let r = remover()
+        func go(_ sum: String?, _ who: @escaping (String) -> String?, ok: Bool = true) async -> String? {
+            var u = AppUpdate(app: old, name: "Paint", bundleID: "com.a.paint", installed: "1.0", latest: "1.2", from: .homebrew, page: nil, download: URL(fileURLWithPath: zip)); u.sha256 = sum
+            do { try await Updates.install(u, key: nil, remover: r, notarized: { _ in ok }, identity: who, step: { _ in }); return nil } catch { return (error as? Updates.Trouble)?.why ?? "\(error)" }
+        }
+        let wrongFile = await go(String(repeating: "0", count: 64), { _ in "TEAM" }); XCTAssertNotNil(wrongFile)
+        let wrongMaker = await go(nil, { $0.hasPrefix(self.home + "/") ? "TEAM" : "OTHER" }); XCTAssertNotNil(wrongMaker)
+        let unsigned = await go(nil, { _ in nil }); XCTAssertNotNil(unsigned)
+        let refused = await go(nil, { _ in "TEAM" }, ok: false); XCTAssertNotNil(refused)
+        XCTAssertEqual(version(), "1.0"); XCTAssertTrue(r.history.isEmpty, "a refused update leaves everything as it was")
+        let fine = await go(try Updates.digest(zip), { _ in "TEAM" }); XCTAssertNil(fine)
+        XCTAssertEqual(version(), "1.2"); XCTAssertEqual(r.history.first?.receipts.first?.original, old); XCTAssertEqual(try fm.contentsOfDirectory(atPath: home + "/Applications"), ["Paint.app"])
+    }
+
+    // MARK: upkeep, browsers and clouds
+
+    func testUpkeepReportsWhatHappened() {
+        XCTAssertEqual(Upkeep.plain("true"), .done); XCTAssertEqual(Upkeep.plain("echo no luck; exit 3"), .failed("no luck"))
+        XCTAssertEqual(Set(Upkeep.chores.map(\.id)).count, Upkeep.chores.count)
+        for c in Upkeep.chores { for tool in c.command.components(separatedBy: CharacterSet(charactersIn: ";&")).compactMap({ $0.split(separator: " ").first.map(String.init) }) { XCTAssertTrue(fm.isExecutableFile(atPath: tool), "\(tool) is missing on this Mac") } }
+        XCTAssertEqual(NetworkSpeed.read(Data("{\"dl_throughput\": 250000000, \"ul_throughput\": 20000000, \"base_rtt\": 12.5}".utf8))?.down, 250); XCTAssertNil(NetworkSpeed.read(Data("offline".utf8)))
+    }
+    func testBrowserTraces() throws {
+        let d = "Library/Application Support/Google/Chrome/Default/"
+        for f in ["History", "History-journal", "Cookies", "Login Data", "Bookmarks", "Sessions/Tabs_1"] { try make(d + f, 5000) }
+        let t = Traces.scan(home: home, apps: [])
+        XCTAssertEqual(t.map(\.kind), [.history, .cookies, .tabs]); XCTAssertEqual(t[0].also.count, 1)
+        let all = t.flatMap { [$0.path] + $0.also.map(\.path) }
+        XCTAssertFalse(all.contains { $0.contains("Login") || $0.contains("Bookmarks") }); for p in all { XCTAssertNil(Guard.refusal(for: p, home: home)) }
+        XCTAssertEqual(RunningApps(ids: ["com.google.chrome": "Chrome"]).using(t[0].path), "Chrome")
+    }
+    func testCloudServices() throws {
+        try make("Library/CloudStorage/GoogleDrive-a@b.test/My Drive/film.mov", 6_000_000); try make("Library/CloudStorage/Dropbox/small.txt", 3000); try make("Dropbox/old.zip", 7_000_000)
+        let c = Clouds.scan(home: home, index: DiskIndex.scan(home))
+        XCTAssertEqual(Set(c.map(\.name)), ["Google Drive", "Dropbox"]); XCTAssertEqual(c.first { $0.name == "Google Drive" }?.account, "a@b.test"); XCTAssertEqual(c.first { $0.name == "Google Drive" }?.files.map(\.name), ["film.mov"])
+        XCTAssertTrue(Clouds.uploaded(record: "isuploaded = 1;\n isuploading = 0;")); XCTAssertFalse(Clouds.uploaded(record: "isuploaded = 1;\n isuploading = 1;")); XCTAssertFalse(Clouds.uploaded(record: "")); XCTAssertFalse(Clouds.uploaded(record: "isuploaded = 0;"))
+        XCTAssertNotNil(Clouds.removeDownload(home + "/Library/CloudStorage/GoogleDrive-a@b.test/My Drive/film.mov"), "a file the service hasn't confirmed stays")
     }
 }

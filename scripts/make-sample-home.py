@@ -54,6 +54,16 @@ import datetime
 t = h / "Library/Application Support/com.apple.TCC"; t.mkdir(parents=True); c = sqlite3.connect(t / "TCC.db")
 c.execute("CREATE TABLE access (service TEXT, client TEXT, client_type INTEGER, auth_value INTEGER, last_modified INTEGER)")
 c.executemany("INSERT INTO access VALUES (?,?,?,?,1770000000)", [("kTCCService" + s, a, 0, v) for s, a, v in [("Camera", "com.sample.sketchpad", 2), ("Camera", "com.sample.denied", 0), ("Microphone", "com.oldvendor.gone", 2), ("ScreenCapture", "com.sample.sketchpad", 2), ("SystemPolicyAllFiles", "com.oldvendor.gone", 2)]]); c.commit(); c.close()
-(h / ".purify").mkdir(); (h / ".purify/sizes.json").write_text(json.dumps({"date": time.time() - 978307200 - 86400 * 3, "sizes": {str(h): 100e6, str(h / "Movies"): 1e6}}))
+# Protection: a harmless test file that every scanner knows, put together here so this script is not flagged itself
+(h / "Downloads/free-movie-player.com").write_text("X5O!P%@AP[4\\PZX54(P^)7CC)7}$" + "EICAR-STANDARD-" + "ANTIVIRUS-TEST-FILE!$H+H*")
+for n, mb in [("History", 7), ("History-journal", 0.1), ("Cookies", 1.4), ("Sessions/Tabs_1", 0.6), ("Login Data", 0.2)]: f("Library/Application Support/Google/Chrome/Default/" + n, mb)
+# Cloud services, and a newer version of the sample app that nobody signed
+f("Library/CloudStorage/GoogleDrive-sam@example.com/My Drive/Wedding video.mov", 32); f("Library/CloudStorage/GoogleDrive-sam@example.com/My Drive/Scans.zip", 9); f("Library/CloudStorage/Dropbox/Band demo.wav", 17)
+(h / ".purify").mkdir()
+new = h / ".purify/new/Sketchpad.app"; shutil.copytree(h / "Applications/Sketchpad.app", new)
+(new / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "com.sample.sketchpad", "CFBundleShortVersionString": "2.4", "CFBundleName": "Sketchpad", "CFBundlePackageType": "APPL"}))
+subprocess.run(["ditto", "-ck", "--keepParent", new, h / ".purify/Sketchpad.zip"], check=True)
+(h / ".purify/cask.json").write_text(json.dumps([{"token": "sketchpad", "version": "2.4", "url": (h / ".purify/Sketchpad.zip").as_uri(), "homepage": "https://example.com", "sha256": "no_check", "artifacts": [{"app": ["Sketchpad.app"]}]}]))
+(h / ".purify/sizes.json").write_text(json.dumps({"date": time.time() - 978307200 - 86400 * 3, "sizes": {str(h): 100e6, str(h / "Movies"): 1e6}}))
 os.utime(h / "Movies/Beach trip.mov", (1.6e9, 1.6e9))
 print(h)
