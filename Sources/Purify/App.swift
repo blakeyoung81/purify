@@ -29,12 +29,16 @@ struct PurifyApp: App {
         .defaultSize(width: 1140, height: 760)
         .commands {
             CommandGroup(replacing: .newItem) { Button("Scan again") { Task { await m.scan() } }.keyboardShortcut("r") }
+            CommandGroup(replacing: .help) { if let tip = Tip.link { Button("Leave a Tip…") { NSWorkspace.shared.open(tip) } } }
             CommandMenu("Go") { GoMenu(m: m) }
             CommandMenu("Cleanup") { ReviewItem(m: m) }
         }
         MenuBarExtra(isInserted: menu.binding) { MenuPanel().environmentObject(m) } label: { MenuLabel(m: m) }.menuBarExtraStyle(.window)
     }
 }
+
+/// Purify is free. A tip opens in the browser, unlocks nothing and is never asked for.
+enum Tip { static let link = URL(string: "https://buy.stripe.com/14A4gA2mY5vhcyWaPQ9MY00") }
 
 private struct GoMenu: View {
     @ObservedObject var m: Model
@@ -68,7 +72,7 @@ struct RootView: View {
         .background { Backdrop(screen: page).id(page).transition(.opacity) }.background(ClearWindow())
         .animation(still ? nil : .easeInOut(duration: 0.35), value: page)
         .overlay { if m.reviewing { ReviewSheet().environmentObject(m).transition(.opacity) } }.animation(.easeOut(duration: 0.18), value: m.reviewing)
-        .overlay { BurnLayer() }
+        .overlay { FlightLayer() }.overlay { BurnLayer() }
         .coordinateSpace(.named("window")).ignoresSafeArea().tint(.white).preferredColorScheme(.dark)
         .alert("Purify", isPresented: Binding { m.notice != nil } set: { if !$0 { m.notice = nil } }) { Button("OK") {} } message: { Text(m.notice ?? "") }
     }
@@ -184,7 +188,7 @@ struct ReviewSheet: View {
                 if m.burning { ProgressView().controlSize(.small); Text("Deleting for good…").font(.system(size: 13)).foregroundStyle(Color.quiet) }
                 Spacer(); Button("Cancel") { dismiss() }.buttonStyle(.quiet).keyboardShortcut(.cancelAction).disabled(m.burning)
                 Button { confirmBurn = true } label: { Label("Burn", systemImage: "flame.fill") }.buttonStyle(.burn).disabled(c.isEmpty || m.burning).help("Deletes them for good, also from the Trash")
-                Button { m.moveChosenToTrash() } label: { Label("Delete", systemImage: "trash") }.buttonStyle(.primary).keyboardShortcut(.defaultAction).disabled(c.isEmpty || m.burning).help("Moves them to the Trash")
+                Button { m.moveChosenToTrash(); if m.lastResult?.done.receipts.contains(where: { $0.state == .inTrash }) == true { Flight.shared.go(from: "review") } } label: { Label("Delete", systemImage: "trash") }.buttonStyle(.primary).keyboardShortcut(.defaultAction).disabled(c.isEmpty || m.burning).help("Moves them to the Trash")
             }
         }.confirmationDialog("Burn \(plural(c.count, "item")), \(size(m.chosenBytes))?", isPresented: $confirmBurn) {
             Button("Burn for good", role: .destructive) { Task { await Burner.shared.burn("review", tint: m.screen) { await m.burnChosen() } } }
@@ -200,7 +204,7 @@ struct ReviewSheet: View {
         return Group {
             if r.refused.isEmpty {
                 VStack(spacing: 8) {
-                    if moved == 0 { Image(systemName: "circle.slash").font(.system(size: 44, weight: .light)).foregroundStyle(Color.ink).padding(.bottom, 8) } else { Drip(size: 120).padding(.bottom, 14) }
+                    if moved == 0 { Image(systemName: "circle.slash").font(.system(size: 44, weight: .light)).foregroundStyle(Color.ink).padding(.bottom, 8) } else { Papers(space: m.space, recover: 0, parts: Papers.plain, margin: 120, count: waiting ? min(24, 3 + r.done.receipts.count) : 1).frame(width: 160, height: 174).padding(.bottom, 24) }
                     Text(title).font(.system(size: 22, weight: .bold)).foregroundStyle(Color.ink); Text(detail).font(.system(size: 13)).foregroundStyle(Color.quiet)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -214,7 +218,8 @@ struct ReviewSheet: View {
             }
             footer {
                 if waiting { Button("Put back") { m.putBack(r.done) }.buttonStyle(.quiet); Button("Burn…", role: .destructive) { confirmDelete = true }.buttonStyle(.quietWarning).disabled(m.burning) }
-                Spacer(); Button("Done") { dismiss() }.buttonStyle(.primary).keyboardShortcut(.defaultAction)
+                Spacer(); if moved > 0, let tip = Tip.link { Button { NSWorkspace.shared.open(tip) } label: { Label("Leave a tip", systemImage: "heart") }.buttonStyle(.quiet).help("Purify is free. A tip opens in your browser.") }
+                Button("Done") { dismiss() }.buttonStyle(.primary).keyboardShortcut(.defaultAction)
             }
         }.confirmationDialog("Burn \(size(r.done.bytesInTrash))?", isPresented: $confirmDelete) { Button("Burn for good", role: .destructive) { Task { await Burner.shared.burn("review", tint: m.screen) { await m.burn(r.done) } } } } message: { Text("These items leave the Trash and can't be put back. Other things in your Trash are not touched.") }
     }

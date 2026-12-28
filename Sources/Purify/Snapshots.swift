@@ -24,6 +24,7 @@ import PurifyCore
         if let v = panel.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: rep); try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/menu.png")) }
         panel.close()
         m.go(.smart); let scan = Task { await m.scan() }; try? await Task.sleep(for: .milliseconds(m.isSample ? 50 : 4000)); await shot("b-scanning"); await scan.value
+        if m.isSample { let p = m.phase; m.phase = .working("Scanning"); m.go(.smart); try? await Task.sleep(for: .seconds(3)); await shot("b-busy"); m.go(.cleanup); await shot("b-busy-2"); m.phase = p; m.go(.smart) }
         // Reading file contents and photos is only done for a sample home, to keep a run on a real Mac short.
         if m.isSample { await m.smartScan(); m.clearPicks() } else { m.smartRan = true; let t = Date(); await m.scanMalware(); print("malware scan in the app: \(m.malware?.checked ?? -1) files, \(m.malware?.findings.count ?? -1) findings, \(Int(-t.timeIntervalSinceNow))s"); await m.checkUpdates(); print("updates:", m.updates?.updates.count ?? -1) }
         m.openApp = m.apps?.first?.id
@@ -63,7 +64,11 @@ import PurifyCore
             m.reviewing = true; await shot("review")
             if let v = w.contentView, let f = Burner.shared.frames["review"], let card = Burner.picture(of: v, f), let k = Kiln.shared {
                 let fire = Burner.Fire(picture: card, frame: f, origin: CGPoint(x: f.maxX - 80, y: f.maxY - 30), tint: .junk)
-                m.moveChosenToTrash(); await shot("review-done")
+                m.moveChosenToTrash(); await shot("review-done"); try? await Task.sleep(for: .seconds(1.5)); await shot("review-done")
+                for x in [0.35, 0.8, 1.3] {
+                    let r = ImageRenderer(content: Canvas { c, _ in FlightLayer.draw(&c, .init(frame: f), at: x) }.frame(width: v.bounds.width, height: v.bounds.height).background { if let u = Burner.picture(of: v, v.bounds) { Image(decorative: u, scale: 2) } })
+                    if let i = r.cgImage { try? NSBitmapImageRep(cgImage: i).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/flight-\(Int(x * 100)).png")) }
+                }
                 let under = Burner.picture(of: v, v.bounds)
                 for p in [4, 12, 25, 45, 65, 80] {
                     guard let half = k.still(fire, progress: Double(p) / 100, size: v.bounds.size) else { continue }

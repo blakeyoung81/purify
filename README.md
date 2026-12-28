@@ -44,6 +44,10 @@ The window is tinted glass over your desktop, with one colour per page. **Delete
 - Networking is limited to `Updates.swift`, `Fetch.swift` and `NetworkSpeed` in `Sources/PurifyCore`, and only runs when you ask.
 - Emptying the Trash and Burn are the only permanent actions, and both ask first.
 
+## Support
+
+Purify is free, and nothing in it is locked. If you like it you can [leave a tip](https://buy.stripe.com/14A4gA2mY5vhcyWaPQ9MY00).
+
 ## Build and test
 
 ```bash

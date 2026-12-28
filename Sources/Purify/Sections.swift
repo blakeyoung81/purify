@@ -107,29 +107,29 @@ struct RoundButton: View {
     }
 }
 
-/// The big picture of a section: its gem, with bubbles rising past it while there is work.
+/// The big picture of a section: its gem, floating, with papers going around it while there is work.
 struct Gem: View {
     let screen: Screen, size: CGFloat
     var busy = false, drip = false
     @Environment(\.accessibilityReduceMotion) private var still
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: still || !busy)) { t in
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: still)) { t in
             let s = t.date.timeIntervalSinceReferenceDate
             ZStack {
                 Ellipse().fill(.black.opacity(0.4)).frame(width: size * 0.62, height: size * 0.1).blur(radius: size * 0.05).offset(y: size * 0.56)
-                ForEach(0..<9, id: \.self) { i in bubble(i, busy && !still ? s : 0) }
+                if busy { ForEach(0..<8, id: \.self) { i in sheet(i, still ? 0 : s, front: false) } }
                 ZStack { Badge(screen: screen, size: size, bare: drip); if drip { Drip(size: size * 0.56) } }
-                    .rotationEffect(.degrees(busy && !still ? sin(s * 1.1) * 3 : 0)).offset(y: busy && !still ? sin(s * 1.6) * size * 0.018 : 0)
+                    .rotationEffect(.degrees(still ? 0 : sin(s * 1.1) * (busy ? 3 : 1.6))).offset(y: still ? 0 : sin(s * 1.6) * size * 0.02)
+                if busy { ForEach(0..<8, id: \.self) { i in sheet(i, still ? 0 : s, front: true) } }
             }.frame(width: size * 1.5, height: size * 1.12)
         }.accessibilityHidden(true)
     }
-    func bubble(_ i: Int, _ s: Double) -> some View {
-        let seed = Double(i) * 0.618, side = i % 2 == 0 ? -1.0 : 1.0
-        let up = (seed + s * (0.05 + 0.02 * Double(i % 3))).truncatingRemainder(dividingBy: 1), d = size * (0.035 + 0.075 * (seed * 3).truncatingRemainder(dividingBy: 1))
-        return ZStack {
-            Circle().fill(RadialGradient(colors: [.white.opacity(0.55), Color(screen.hues.glow).opacity(0.25), .white.opacity(0.12)], center: UnitPoint(x: 0.3, y: 0.25), startRadius: 0, endRadius: d * 0.7))
-            Circle().strokeBorder(.white.opacity(0.5), lineWidth: 0.8)
-        }.frame(width: d, height: d).offset(x: side * size * (0.52 + 0.2 * (seed * 7).truncatingRemainder(dividingBy: 1)), y: size * (0.42 - 0.95 * up)).opacity(sin(up * .pi) * 0.9)
+    func sheet(_ i: Int, _ s: Double, front: Bool) -> some View {
+        let a = Double(i) / 8 * .pi * 2 + s * 0.9, near = sin(a), color = Color(screen.hues.glow)
+        return RoundedRectangle(cornerRadius: 2).fill(LinearGradient(colors: [.white, .white.opacity(0.82)], startPoint: .top, endPoint: .bottom)).overlay { RoundedRectangle(cornerRadius: 2).fill(color.opacity(0.22)) }
+            .overlay { VStack(alignment: .leading, spacing: size * 0.016) { ForEach(0..<4, id: \.self) { k in color.frame(width: size * (k == 0 ? 0.05 : 0.1), height: k == 0 ? 2.5 : 1.5) } } }
+            .frame(width: size * 0.15, height: size * 0.2).scaleEffect(x: 0.3 + 0.7 * abs(cos(s * 1.3 + Double(i)))).rotationEffect(.degrees(sin(s + Double(i) * 2) * 24))
+            .scaleEffect(0.85 + 0.25 * near).offset(x: cos(a) * size * 0.64, y: near * size * 0.16 + sin(s * 1.7 + Double(i) * 1.9) * size * 0.05).opacity((near >= 0) == front ? 0.75 + 0.25 * near : 0)
     }
 }
 
@@ -138,6 +138,9 @@ struct Landing: View {
     @EnvironmentObject var m: Model
     let section: Section
     @State private var emptyTrash = false
+    @State private var tall = false
+    /// This disk as papers. The loose sheets on top are what can go.
+    func pile(_ busy: Bool) -> some View { Papers(space: m.space, recover: m.phase == .ready ? m.suggestedBytes : 0, parts: Papers.plain, busy: busy || work != nil, margin: 150) }
     struct Card: Identifiable { var id: String { name }; let screen: Screen, name: String, value: String; var hint = "", symbol: String?; let action: () -> Void }
 
     var work: Double? { m.work(section) }
@@ -147,17 +150,19 @@ struct Landing: View {
         VStack(spacing: 0) {
             Text(section.rawValue).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.quiet).padding(.top, 20)
             Spacer(minLength: 10)
-            if list.isEmpty { Gem(screen: section.pages[0], size: 250, busy: busy, drip: section == .smart).padding(.bottom, 26) }
+            if section == .smart, list.isEmpty || tall { pile(busy).frame(width: list.isEmpty ? 262 : 126, height: list.isEmpty ? 262 : 130).padding(.top, 16).padding(.bottom, list.isEmpty ? 30 : 16) }
+            else if list.isEmpty { Gem(screen: section.pages[0], size: 250, busy: busy).padding(.bottom, 26) }
             Text(title).font(.system(size: list.isEmpty ? 38 : 42, weight: .light)).tracking(-0.8).foregroundStyle(Color.ink).multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.7).contentTransition(.numericText())
             Text(line).font(.system(size: 14)).foregroundStyle(Color.quiet).lineLimit(1).truncationMode(.middle).frame(maxWidth: 460).padding(.top, 8).monospacedDigit()
             if !list.isEmpty {
-                HStack(spacing: 16) { ForEach(list) { c in LandingCard(card: c) } }.frame(maxWidth: 1000).padding(.horizontal, 36).padding(.top, 34)
+                HStack(spacing: 16) { ForEach(Array(list.enumerated()), id: \.element.id) { n, c in LandingCard(card: c, place: n) } }.frame(maxWidth: 1000).padding(.horizontal, 36).padding(.top, tall && section == .smart ? 22 : 34)
                 if section == .protection, !m.health.isEmpty { HealthStrip().padding(.top, 26) }
             }
             Spacer(minLength: 10)
             if let b = button { RoundButton(title: b.title, work: work, tint: section.pages[0].tint, action: b.run).keyboardShortcut(.defaultAction).padding(.bottom, 34) } else { Color.clear.frame(height: 92 + 34) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { GeometryReader { g in Color.clear.onAppear { tall = g.size.height > 730 }.onChange(of: g.size.height) { tall = $1 > 730 } } }
         .overlay(alignment: .bottomTrailing) { if section == .smart, m.phase == .ready, work == nil { Button { Task { await m.smartScan(again: true) } } label: { Image(systemName: "arrow.clockwise").font(.system(size: 13, weight: .semibold)) }.buttonStyle(.quiet).help("Scan again").accessibilityLabel("Scan again").padding(26) } }
         .task { if section == .protection, m.traces.isEmpty { m.readTraces() }; if section == .protection, m.permissions == nil { await m.readPermissions() } }
         .confirmationDialog("Empty the Trash?", isPresented: $emptyTrash) { Button("Empty Trash", role: .destructive) { Task { await m.emptyTrash() } } } message: { Text("\(plural(m.trash?.count ?? 0, "item")), \(size(m.trash?.bytes ?? 0)), will be deleted for good. This also covers things you put there yourself, and it can't be undone.") }
@@ -257,17 +262,21 @@ struct Landing: View {
 }
 private struct LandingCard: View {
     let card: Landing.Card
+    var place = 0
     @State private var over = false
+    @State private var here = false
+    @Environment(\.accessibilityReduceMotion) private var still
     var body: some View {
         let h = card.screen.hues
         Button(action: card.action) {
             VStack(spacing: 0) {
-                Badge(screen: card.screen, size: 104, symbol: card.symbol).scaleEffect(over ? 1.07 : 1).offset(y: over ? -3 : 0).animation(.spring(duration: 0.4), value: over).padding(.top, 26).padding(.bottom, 20)
+                Badge(screen: card.screen, size: 104, symbol: card.symbol).scaleEffect(over ? 1.07 : 1).offset(y: over ? -3 : 0).animation(.spring(duration: 0.4), value: over).phaseAnimator([0.0, -5.0]) { v, y in v.offset(y: still ? 0 : y) } animation: { _ in .easeInOut(duration: 1.7 + Double(place) * 0.13) }.padding(.top, 26).padding(.bottom, 20)
                 Text(card.value).font(.system(size: 23, weight: .semibold)).tracking(-0.4).monospacedDigit().foregroundStyle(Color.ink).lineLimit(1).minimumScaleFactor(0.6)
                 Text(card.name).font(.system(size: 13)).foregroundStyle(Color.quiet).lineLimit(1).minimumScaleFactor(0.8).padding(.top, 4).padding(.bottom, 24)
             }.padding(.horizontal, 12).frame(maxWidth: 230)
                 .background(LinearGradient(colors: [Color(h.glow).opacity(over ? 0.3 : 0.16), Color(h.mid).opacity(0.28)], startPoint: .top, endPoint: .bottom), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
                 .pane(26, film: 0.06).contentShape(Rectangle())
-        }.buttonStyle(.plain).onHover { over = $0 }.help(card.hint).accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+        }.buttonStyle(.plain).opacity(here || still ? 1 : 0).offset(y: here || still ? 0 : 36).scaleEffect(here || still ? 1 : 0.94)
+            .onAppear { withAnimation(.spring(duration: 0.6, bounce: 0.3).delay(0.12 + Double(place) * 0.08)) { here = true } }.onHover { over = $0 }.help(card.hint).accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
     }
 }
