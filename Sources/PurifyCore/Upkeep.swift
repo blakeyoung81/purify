@@ -46,7 +46,11 @@ public enum Upkeep {
 /// Measures the connection with the tool that comes with macOS, against Apple's servers.
 public struct NetworkSpeed: Sendable {
     public let down: Double, up: Double, delay: Double?   // megabits a second, milliseconds
-    public static func measure() -> NetworkSpeed? { let r = Upkeep.process("/usr/bin/networkQuality", ["-c", "-M", "20"]); return read(Data(r.text.utf8)) }
+    /// Tries twice, because a connection that drops for a second ends Apple's test at once.
+    public static func measure() -> NetworkSpeed? {
+        for i in 0..<2 { if i > 0 { Thread.sleep(forTimeInterval: 3) }; if let r = read(Data(Upkeep.process("/usr/bin/networkQuality", ["-c", "-M", "20"]).text.utf8)) { return r } }
+        return nil
+    }
     static func read(_ d: Data) -> NetworkSpeed? {
         guard let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let a = (j["dl_throughput"] as? NSNumber)?.doubleValue, let b = (j["ul_throughput"] as? NSNumber)?.doubleValue, a > 0 else { return nil }
         return NetworkSpeed(down: a / 1_000_000, up: b / 1_000_000, delay: (j["base_rtt"] as? NSNumber)?.doubleValue)

@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import Network
 import XCTest
 @testable import PurifyCore
 
@@ -467,6 +468,59 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(version(), "1.2"); XCTAssertEqual(r.history.first?.receipts.first?.original, old); XCTAssertEqual(try fm.contentsOfDirectory(atPath: home + "/Applications"), ["Paint.app"])
     }
 
+    func testAShortcutInTheDownloadIsNotTheNewVersion() async throws {
+        let old = try app(home + "/Applications", "Paint", "com.a.paint", "1.0"), src = base + "/disk", dmg = base + "/paint.dmg"
+        _ = try app(src, "Paint", "com.a.paint", "1.2")
+        try fm.createSymbolicLink(atPath: src + "/Applications", withDestinationPath: home + "/Applications")
+        XCTAssertEqual(Updates.payload(src, id: "com.a.paint"), src + "/Paint.app")
+        _ = Health.run("/usr/bin/hdiutil", ["create", "-srcfolder", src, "-format", "UDZO", dmg])
+        let r = remover(), u = AppUpdate(app: old, name: "Paint", bundleID: "com.a.paint", installed: "1.0", latest: "1.2", from: .homebrew, page: nil, download: URL(fileURLWithPath: dmg))
+        let blocked: String? = await { do { try await Updates.install(u, key: nil, remover: r, notarized: { _ in true }, identity: { _ in "TEAM" }, close: { "still open" }, step: { _ in }); return nil } catch { return (error as? Updates.Trouble)?.why } }()
+        XCTAssertEqual(blocked, "still open"); XCTAssertEqual(Updates.installed([(old, "com.a.paint")]).first?.short, "1.0")
+        try await Updates.install(u, key: nil, remover: r, notarized: { _ in true }, identity: { _ in "TEAM" }, step: { _ in })
+        XCTAssertEqual(Updates.installed([(old, "com.a.paint")]).first?.short, "1.2", "the version is read again, not remembered")
+        // The same download once more brings nothing new, so nothing moves.
+        let again: String? = await { do { try await Updates.install(u, key: nil, remover: r, notarized: { _ in true }, identity: { _ in "TEAM" }, step: { _ in }); return nil } catch { return (error as? Updates.Trouble)?.why } }()
+        XCTAssertNotNil(again); XCTAssertEqual(r.history.count, 1); XCTAssertEqual(try fm.contentsOfDirectory(atPath: home + "/Applications"), ["Paint.app"])
+    }
+    func testAnOpenAppIsClosedAndOpenedAgain() async throws {
+        let id = "local.purify.test\(Int.random(in: 1000...9999))", a = base + "/Tiny.app", src = base + "/tiny.swift"
+        try fm.createDirectory(atPath: a + "/Contents/MacOS", withIntermediateDirectories: true)
+        try "import AppKit\nlet a = NSApplication.shared; a.setActivationPolicy(.accessory); a.run()".write(toFile: src, atomically: true, encoding: .utf8)
+        NSDictionary(dictionary: ["CFBundleIdentifier": id, "CFBundleExecutable": "Tiny", "CFBundlePackageType": "APPL", "LSUIElement": true]).write(toFile: a + "/Contents/Info.plist", atomically: true)
+        _ = Health.run("/usr/bin/swiftc", [src, "-o", a + "/Contents/MacOS/Tiny"]); _ = Health.run("/usr/bin/codesign", ["-s", "-", a])
+        await Updates.reopen(a); XCTAssertTrue(Updates.isOpen(id))
+        try await Task.sleep(for: .seconds(1))
+        let shut = await Updates.close(id, within: 20); XCTAssertTrue(shut); XCTAssertFalse(Updates.isOpen(id))
+        await Updates.reopen(a); XCTAssertTrue(Updates.isOpen(id)); _ = await Updates.close(id, within: 20)
+    }
+    func testADroppedDownloadCarriesOn() async throws {
+        var body = Data(count: 6_000_000); for i in stride(from: 0, to: body.count, by: 997) { body[i] = UInt8(truncatingIfNeeded: i) }
+        let whole = body, asked = Box<[String]>([]), l = try NWListener(using: .tcp, on: .any), q = DispatchQueue(label: "server")
+        l.newConnectionHandler = { c in
+            c.start(queue: q)
+            c.receive(minimumIncompleteLength: 1, maximumLength: 9000) { d, _, _, _ in
+                let t = String(decoding: d ?? Data(), as: UTF8.self), from = t.components(separatedBy: "bytes=").dropFirst().first.flatMap { Int($0.prefix { $0.isNumber }) }
+                asked.v.append(from.map(String.init) ?? "start")
+                let head = "HTTP/1.1 \(from == nil ? "200 OK" : "206 Partial Content")\r\nETag: \"a\"\r\nAccept-Ranges: bytes\r\nContent-Length: \(whole.count - (from ?? 0))\r\n" + (from.map { "Content-Range: bytes \($0)-\(whole.count - 1)/\(whole.count)\r\n" } ?? "") + "\r\n"
+                let part = from == nil ? whole.prefix(3_000_000) : whole.suffix(from: from!)
+                c.send(content: Data(head.utf8) + part, completion: .contentProcessed { _ in q.asyncAfter(deadline: .now() + 0.4) { c.cancel() } })
+            }
+        }
+        let ready = expectation(description: "server"); l.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }; l.start(queue: q); await fulfillment(of: [ready], timeout: 10); defer { l.cancel() }
+        let steps = Box<[Updates.Step]>([])
+        try await Fetch(URL(string: "http://127.0.0.1:\(l.port!.rawValue)/a.zip")!, to: base + "/a.zip", pause: 0.1) { s in q.async { steps.v.append(s) } }.run()
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: base + "/a.zip")), whole)
+        q.sync { XCTAssertGreaterThanOrEqual(asked.v.count, 2); XCTAssertNotEqual(asked.v.last, "start", "it asks only for the rest"); XCTAssertTrue(steps.v.contains(.offline)) }
+    }
+    func testAStoppedDownloadEnds() async throws {
+        let l = try NWListener(using: .tcp, on: .any), q = DispatchQueue(label: "quiet"), held = Box<[NWConnection]>([]); l.newConnectionHandler = { held.v.append($0); $0.start(queue: q) }
+        let ready = expectation(description: "server"); l.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }; l.start(queue: q); await fulfillment(of: [ready], timeout: 10); defer { l.cancel() }
+        let u = URL(string: "http://127.0.0.1:\(l.port!.rawValue)/a.zip")!, f = base + "/a.zip", t = Task { try await Fetch(u, to: f) { _ in }.run() }
+        try await Task.sleep(for: .milliseconds(300)); t.cancel()
+        do { try await t.value; XCTFail("finished") } catch { XCTAssertTrue(error is CancellationError) }
+    }
+
     // MARK: upkeep, browsers and clouds
 
     func testUpkeepReportsWhatHappened() {
@@ -492,3 +546,5 @@ final class CoreTests: XCTestCase {
         XCTAssertNotNil(Clouds.removeDownload(home + "/Library/CloudStorage/GoogleDrive-a@b.test/My Drive/film.mov"), "a file the service hasn't confirmed stays")
     }
 }
+
+final class Box<T>: @unchecked Sendable { var v: T; init(_ v: T) { self.v = v } }

@@ -3,32 +3,58 @@ import PurifyCore
 
 struct UpdatesView: View {
     @EnvironmentObject var m: Model
+    @State private var asking: [AppUpdate] = []
     var body: some View {
         if m.checkingUpdates { Working(title: "Checking for updates…", value: nil) }
         else if let a = m.updates {
             let ready = m.newVersions.filter { $0.download != nil }
             VStack(spacing: 0) {
                 PageHeader(title: m.newVersions.isEmpty ? "Everything is up to date" : plural(m.newVersions.count, "update"), detail: about + (a.unknown.isEmpty ? "" : " No source was found for \(a.unknown.joined(separator: ", ")).")) {
-                    Button("Check again") { Task { await m.checkUpdates() } }.buttonStyle(.quiet)
-                    if ready.count > 1 { Button("Update all") { Task { for u in ready { await m.install(u) } } }.buttonStyle(.primary).disabled(!m.installing.isEmpty) }
+                    Button("Check again") { Task { await m.checkUpdates() } }.buttonStyle(.quiet).disabled(!m.installing.isEmpty)
+                    let rest = ready.filter { m.installing[$0.app] == nil }
+                    if !m.installing.isEmpty, rest.isEmpty { Button("Stop all") { for u in ready.reversed() { m.stopInstall(u) } }.buttonStyle(.quiet) }
+                    else if ready.count > 1 { Button("Update all") { start(rest) }.buttonStyle(.primary) }
                 }
                 if a.updates.isEmpty { Empty(symbol: Screen.updates.symbol, title: a.failed ? "The list could not be reached" : "All good", detail: "\(plural(a.checked, "app")) checked.") } else { Page { ForEach(a.updates) { u in row(u) } } }
             }
+            .confirmationDialog("Close \(names(asking.filter(m.isOpen))) to update?", isPresented: Binding { !asking.isEmpty } set: { if !$0 { asking = [] } }) {
+                let all = asking, shut = all.filter { !m.isOpen($0) }
+                Button("Close, update and reopen") { m.install(all) }
+                if !shut.isEmpty { Button("Update only the closed apps") { m.install(shut) } }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("The download comes first. Then each app closes normally, so it can ask you to save, and opens again when it's done. Anything it is working on stops.") }
         } else {
             VStack(spacing: 0) { PageHeader(title: "App updates", detail: about); Empty(symbol: Screen.updates.symbol, title: "Not checked yet", detail: "Goes online only when you ask.", action: ("Check now", { Task { await m.checkUpdates() } })) }
         }
     }
     let about = "Asks the App Store about App Store apps, and makers about their own. For the rest it reads Homebrew's whole public list, which doesn't tell Homebrew what you have. An update is installed only if it is signed by the same maker and approved by Apple. The old version goes to the Trash."
+    func start(_ list: [AppUpdate]) { if list.contains(where: m.isOpen) { asking = list } else { m.install(list) } }
+    func names(_ l: [AppUpdate]) -> String { l.map(\.name).formatted(.list(type: .and)) }
+    func words(_ s: Updates.Step) -> String {
+        switch s {
+        case .waiting: "Waiting"
+        case .offline: "Waiting for the connection"
+        case .downloading(let got, let all): got == 0 ? "Connecting" : all > 0 ? "\(size(got)) of \(size(all))" : size(got)
+        case .checking: "Checking"
+        case .closing: "Closing the app"
+        case .installing: "Installing"
+        }
+    }
     func row(_ u: AppUpdate) -> some View {
         Row(path: u.app) {
             Picture(name: u.name, app: u.app, size: 36)
             TwoLines(title: u.name, detail: m.updateTrouble[u.app] ?? "\(u.installed)  →  \(u.latest)", color: m.updateTrouble[u.app] == nil ? .quiet : .buoy)
             Spacer(minLength: 8)
             if m.updated.contains(u.app) { Label("Updated", systemImage: "checkmark").font(.system(size: 13)).foregroundStyle(Safety.rebuilds.color) }
-            else if let s = m.installing[u.app] { HStack(spacing: 8) { ProgressView().controlSize(.small); Text(s).font(.system(size: 12)).foregroundStyle(Color.quiet) } }
+            else if let s = m.installing[u.app] {
+                Text(words(s)).font(.system(size: 12)).monospacedDigit().foregroundStyle(Color.quiet)
+                if case .downloading(let got, let all) = s, all > 0 { ProgressView(value: min(1, Double(got) / Double(all))).frame(width: 110).tint(.white) }
+                else if s != .waiting { ProgressView().controlSize(.small) }
+                if ![.closing, .installing].contains(s) { Button("Stop") { m.stopInstall(u) }.buttonStyle(.quiet) }
+            }
             else {
                 if let p = u.page, u.download == nil || m.updateTrouble[u.app] != nil { Button(u.from == .appStore ? "App Store" : "Website") { NSWorkspace.shared.open(p) }.buttonStyle(.quiet) }
-                if u.download != nil { Button("Update") { Task { await m.install(u) } }.buttonStyle(.quiet) }
+                if u.download != nil { Button(m.updateTrouble[u.app] == nil ? "Update" : "Try again") { start([u]) }.buttonStyle(.quiet) }
             }
         }
     }

@@ -52,8 +52,10 @@ enum Phase: Equatable { case idle, working(String), ready }
     @Published var traces: [Trace] = []
     @Published var updates: Updates.Answer?
     @Published var checkingUpdates = false
-    @Published var installing: [String: String] = [:]
+    @Published var installing: [String: Updates.Step] = [:]
     @Published var updateTrouble: [String: String] = [:]
+    private var updateQueue: [AppUpdate] = [], updateNow: (app: String, task: Task<Void, Never>)?
+    private(set) var updateWorker: Task<Void, Never>?
     @Published var updated: Set<String> = []
     @Published var chores: [String: ChoreState] = [:]
     @Published var net: NetworkSpeed?
@@ -259,21 +261,41 @@ enum Phase: Equatable { case idle, working(String), ready }
     func item(_ t: Trace) -> Item { Item(path: t.path, title: t.kind.rawValue, detail: t.why, bytes: t.bytes - t.also.reduce(0) { $0 + $1.bytes }, source: Screen.privacy.rawValue, safety: .review, also: t.also) }
 
     func checkUpdates() async {
-        guard !checkingUpdates else { return }
+        guard !checkingUpdates, installing.isEmpty else { return }
         checkingUpdates = true; updateTrouble = [:]; updated = []; defer { checkingUpdates = false }
         let folders = appFolders, list = home + "/.purify/cask.json", sample = isSample
         updates = await Task.detached { let a = Updates.installed(Apps.bundles(in: folders)); await Pictures.shared.setApps(a.map { ($0.path, $0.id) }); return sample ? await Updates.find(a, casks: URL(fileURLWithPath: list)) : await Updates.find(a) }.value
     }
-    func install(_ u: AppUpdate) async {
-        guard installing[u.app] == nil, !updated.contains(u.app) else { return }
-        running = .current()
-        if running.ids[u.bundleID.lowercased()] != nil { updateTrouble[u.app] = "\(u.name) is open. Quit it first."; return }
-        updateTrouble[u.app] = nil; installing[u.app] = "Starting"; defer { installing[u.app] = nil }
+    /// Updates run one after another. Open apps are only passed in once the person agreed that they may be closed.
+    func install(_ list: [AppUpdate]) {
+        for u in list where installing[u.app] == nil && !updated.contains(u.app) && u.download != nil { updateTrouble[u.app] = nil; installing[u.app] = .waiting; updateQueue.append(u) }
+        guard updateWorker == nil else { return }
+        updateWorker = Task {
+            while !updateQueue.isEmpty {
+                let u = updateQueue.removeFirst(), t = Task { await one(u) }
+                updateNow = (u.app, t); await t.value; updateNow = nil; installing[u.app] = nil
+            }
+            updateWorker = nil; refresh()
+        }
+    }
+    func stopInstall(_ u: AppUpdate) {
+        if updateNow?.app == u.app { updateNow?.task.cancel() } else { updateQueue.removeAll { $0.app == u.app }; installing[u.app] = nil }
+    }
+    func isOpen(_ u: AppUpdate) -> Bool { running.ids[u.bundleID.lowercased()] != nil }
+    private func one(_ u: AppUpdate) async {
+        let awake = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "Updating an app"); defer { ProcessInfo.processInfo.endActivity(awake) }
         remover.hold = { p in RunningApps.current().using(p.path).map { "\($0) is open. Quit it first." } }
-        let key = Bundle(path: u.app)?.infoDictionary?["SUPublicEDKey"] as? String
-        do { try await Updates.install(u, key: key, remover: remover) { s in Task { @MainActor in if self.installing[u.app] != nil { self.installing[u.app] = s } } }; updated.insert(u.app) }
-        catch { updateTrouble[u.app] = (error as? Updates.Trouble)?.why ?? error.localizedDescription }
-        refresh()
+        let key = Bundle(path: u.app)?.infoDictionary?["SUPublicEDKey"] as? String, remover = remover
+        var closed = false
+        do {
+            try await Updates.install(u, key: key, remover: remover, close: {
+                guard Updates.isOpen(u.bundleID) else { return nil }
+                closed = true
+                return await Updates.close(u.bundleID, within: 60) ? nil : "\(u.name) is still open. It may be asking you to save something. Quit it, then try again."
+            }) { s in Task { @MainActor in if self.installing[u.app] != nil { self.installing[u.app] = s } } }
+            updated.insert(u.app)
+        } catch is CancellationError {} catch { updateTrouble[u.app] = (error as? Updates.Trouble)?.why ?? error.localizedDescription }
+        if closed, !Updates.isOpen(u.bundleID) { await Updates.reopen(u.app) }
     }
     var newVersions: [AppUpdate] { updates?.updates.filter { !updated.contains($0.app) } ?? [] }
 

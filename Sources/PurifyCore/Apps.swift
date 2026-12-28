@@ -181,7 +181,7 @@ public struct HealthCheck: Identifiable, Sendable {
 public enum Health {
     static func run(_ tool: String, _ args: [String]) -> String {
         let p = Process(), pipe = Pipe()
-        p.executableURL = URL(fileURLWithPath: tool); p.arguments = args; p.standardOutput = pipe; p.standardError = pipe
+        p.executableURL = URL(fileURLWithPath: tool); p.arguments = args; p.standardOutput = pipe; p.standardError = pipe; p.standardInput = FileHandle.nullDevice
         guard (try? p.run()) != nil else { return "" }
         let d = pipe.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
         return String(decoding: d, as: UTF8.self).lowercased()

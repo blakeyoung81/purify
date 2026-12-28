@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Foundation
 import Security
@@ -12,6 +13,9 @@ public struct AppUpdate: Identifiable, Sendable {
     /// A download Purify can install by itself, after checking it.
     public let download: URL?
     var sha256: String? = nil, signature: String? = nil
+    public init(app: String, name: String, bundleID: String, installed: String, latest: String, from: From, page: URL?, download: URL?, sha256: String? = nil, signature: String? = nil) {
+        self.app = app; self.name = name; self.bundleID = bundleID; self.installed = installed; self.latest = latest; self.from = from; self.page = page; self.download = download; self.sha256 = sha256; self.signature = signature
+    }
 }
 
 /// Finds newer versions. This is one of the few parts of Purify that uses the network, and only when you ask.
@@ -21,7 +25,7 @@ public enum Updates {
     public static func installed(_ apps: [(path: String, id: String)]) -> [Installed] {
         // Shortcuts that Chrome and Google Drive make to web pages are not apps of their own.
         apps.filter { a in !["com.apple.", "com.google.chrome.app.", "com.google.drivefs.shortcuts", "local.purify."].contains { a.id.lowercased().hasPrefix($0) } }.compactMap { a in
-            guard let i = Bundle(path: a.path)?.infoDictionary else { return nil }
+            guard let i = info(a.path) else { return nil }
             let short = i["CFBundleShortVersionString"] as? String ?? "", build = i["CFBundleVersion"] as? String ?? ""
             guard !(short + build).isEmpty else { return nil }
             return Installed(path: a.path, id: a.id, name: ((a.path as NSString).lastPathComponent as NSString).deletingPathExtension, short: short.isEmpty ? build : short, build: build,
@@ -29,6 +33,9 @@ public enum Updates {
                              store: FileManager.default.fileExists(atPath: a.path + "/Contents/_MASReceipt/receipt"))
         }
     }
+
+    /// Read from the file each time. macOS remembers the first answer for a path, which would be the old version after an update.
+    static func info(_ app: String) -> [String: Any]? { NSDictionary(contentsOfFile: app + "/Contents/Info.plist") as? [String: Any] ?? Bundle(path: app)?.infoDictionary }
 
     /// Compares versions number by number, so 1.10 is newer than 1.9.
     public static func newer(_ a: String, than b: String) -> Bool {
@@ -43,7 +50,12 @@ public enum Updates {
         c.httpAdditionalHeaders = ["User-Agent": "Purify"]; c.timeoutIntervalForRequest = 20; c.httpShouldSetCookies = false; c.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(configuration: c)
     }()
+    /// Tries again when the connection drops for a moment.
     static func get(_ u: URL) async throws -> Data {
+        for wait in [1.5, 4] { do { return try await once(u) } catch let e as URLError where ![.badServerResponse, .cancelled].contains(e.code) { try await Task.sleep(for: .seconds(wait)) } }
+        return try await once(u)
+    }
+    private static func once(_ u: URL) async throws -> Data {
         let (d, r) = try await session.data(from: u)
         guard (r as? HTTPURLResponse).map({ $0.statusCode == 200 }) ?? u.isFileURL else { throw URLError(.badServerResponse) }
         return d
@@ -158,25 +170,49 @@ public enum Updates {
         return t.contains("library\\/") ? (t.contains(maker) ? true : false) : nil
     }
 
+    // MARK: closing and opening
+
+    public static func isOpen(_ id: String) -> Bool { NSRunningApplication.runningApplications(withBundleIdentifier: id).contains { !$0.isTerminated } }
+    /// Asks the app to quit the normal way, so it can offer to save. Never forces it.
+    public static func close(_ id: String, within seconds: Double) async -> Bool {
+        NSRunningApplication.runningApplications(withBundleIdentifier: id).forEach { $0.terminate() }
+        let until = Date().addingTimeInterval(seconds)
+        while isOpen(id) { if Date() > until || Task.isCancelled { return false }; try? await Task.sleep(for: .milliseconds(300)) }
+        try? await Task.sleep(for: .milliseconds(700))   // its helpers follow a moment later
+        return true
+    }
+    public static func reopen(_ app: String) async { let c = NSWorkspace.OpenConfiguration(); c.activates = false; _ = try? await NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: app), configuration: c) }
+
     // MARK: installing
 
     public struct Trouble: Error, Sendable { public let why: String }
+    public enum Step: Sendable, Equatable { case waiting, offline, downloading(Int64, of: Int64), checking, closing, installing }
+
+    /// The new app inside an opened download. Shortcuts are skipped: most disk images hold one to the Applications folder, where the old version is.
+    static func payload(_ dir: String, id: String) -> String? {
+        func inside(_ d: String) -> [String] {
+            ((try? FileManager.default.contentsOfDirectory(atPath: d)) ?? []).sorted().map { d + "/" + $0 }.filter { (try? FileManager.default.destinationOfSymbolicLink(atPath: $0)) == nil && Fingerprint($0)?.isFolder == true }
+        }
+        let top = inside(dir), apps = (top + top.filter { !$0.hasSuffix(".app") }.flatMap(inside)).filter { $0.hasSuffix(".app") }
+        return apps.first { (info($0)?["CFBundleIdentifier"] as? String)?.lowercased() == id.lowercased() }
+    }
 
     /// Downloads the new version, checks it, and swaps it in. The old one goes to the Trash with a receipt.
-    /// Nothing is replaced unless the new app has the same identifier, the same maker's signature, and Apple's approval.
-    public static func install(_ u: AppUpdate, key: String?, remover: Remover, notarized: (String) -> Bool = accepted, identity: (String) -> String? = team, step: @escaping (String) -> Void) async throws {
+    /// Nothing is replaced unless the new app has the same identifier, the same maker's signature, Apple's approval, and a higher version.
+    /// `close` runs right before the swap. It quits the app, or says why that didn't work.
+    public static func install(_ u: AppUpdate, key: String?, remover: Remover, notarized: (String) -> Bool = accepted, identity: (String) -> String? = team, close: () async -> String? = { nil }, step: @escaping @Sendable (Step) -> Void) async throws {
         guard let from = u.download else { throw Trouble(why: "This one has to be downloaded from its website.") }
         let fm = FileManager.default, dir = NSTemporaryDirectory() + "purify-update-" + UUID().uuidString
         try fm.createDirectory(atPath: dir + "/open", withIntermediateDirectories: true)
         var mounted = false
         defer { if mounted { _ = Health.run("/usr/bin/hdiutil", ["detach", dir + "/open", "-force"]) }; try? fm.removeItem(atPath: dir) }
 
-        step("Downloading")
+        let parent = (u.app as NSString).deletingLastPathComponent
+        guard fm.isWritableFile(atPath: parent) else { throw Trouble(why: "Your account can't change this folder. Get the update from the website.") }
         let file = dir + "/download." + from.pathExtension.lowercased()
-        do { let (t, r) = try await session.download(from: from); guard (r as? HTTPURLResponse).map({ $0.statusCode == 200 }) ?? from.isFileURL else { throw URLError(.badServerResponse) }; try fm.moveItem(at: t, to: URL(fileURLWithPath: file)) }
-        catch { throw Trouble(why: "The download didn't finish. \(error.localizedDescription)") }
+        try await Fetch(from, to: file, step: step).run()
 
-        step("Checking")
+        step(.checking)
         if let want = u.sha256, try digest(file) != want.lowercased() { throw Trouble(why: "The download is not the file that was announced, so it was thrown away.") }
         if let key, u.from == .maker {
             guard let s = u.signature.flatMap({ Data(base64Encoded: $0) }), let k = Data(base64Encoded: key), let pub = try? Curve25519.Signing.PublicKey(rawRepresentation: k),
@@ -184,21 +220,29 @@ public enum Updates {
         }
         if file.hasSuffix(".zip") { _ = Health.run("/usr/bin/ditto", ["-xk", file, dir + "/open"]) }
         else { _ = Health.run("/usr/bin/hdiutil", ["attach", file, "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", dir + "/open"]); mounted = true }
-        guard let new = Apps.bundles(in: [dir + "/open"]).first(where: { $0.id == u.bundleID })?.path else { throw Trouble(why: "The download holds an installer instead of the app. Get it from the website.") }
-        guard let old = identity(u.app), identity(new) == old else { throw Trouble(why: "The new version is signed by someone else than the one you have, so it was thrown away.") }
+        guard let new = payload(dir + "/open", id: u.bundleID) else { throw Trouble(why: "The download holds an installer instead of the app. Get it from the website.") }
+        // Some apps, such as Blender, write files into themselves, which breaks the seal on the installed copy but not the signature on its program.
+        guard let old = identity(u.app) ?? team(u.app, whole: false) else { throw Trouble(why: "The app you have isn't signed, so Purify can't tell who makes it. Get the update from the website.") }
+        guard identity(new) == old else { throw Trouble(why: "The new version is signed by someone else than the one you have, so it was thrown away.") }
         guard notarized(new) else { throw Trouble(why: "macOS doesn't accept the new version, so it was thrown away.") }
-        let v = Bundle(path: new)?.infoDictionary, now = Bundle(path: u.app)?.infoDictionary
-        guard !newer(now?["CFBundleShortVersionString"] as? String ?? "", than: v?["CFBundleShortVersionString"] as? String ?? "") else { throw Trouble(why: "The download is older than the app you have.") }
+        func versions(_ p: String) -> (String, String) { let i = info(p); return (i?["CFBundleShortVersionString"] as? String ?? "", i?["CFBundleVersion"] as? String ?? "") }
+        let v = versions(new), now = versions(u.app)
+        guard newer(v.0, than: now.0) || (!newer(now.0, than: v.0) && newer(v.1, than: now.1)) else { throw Trouble(why: "The download isn't newer than the version you have.") }
 
-        step("Installing")
+        step(.installing)
         // Copied next to the old one first, so the swap itself is instant and a full disk can't leave you without the app.
-        let parent = (u.app as NSString).deletingLastPathComponent, ready = parent + "/.purify-" + UUID().uuidString.prefix(8) + ".app"
+        let ready = parent + "/.purify-" + UUID().uuidString.prefix(8) + ".app"
         _ = Health.run("/usr/bin/ditto", [new, String(ready)])
         guard identity(String(ready)) == old, Malware.broken(String(ready)) == nil else { try? fm.removeItem(atPath: String(ready)); throw Trouble(why: "The new version could not be copied. Check that there is enough free space.") }
+        if Task.isCancelled { try? fm.removeItem(atPath: String(ready)); throw CancellationError() }
+        step(.closing)
+        if let no = await close() { try? fm.removeItem(atPath: String(ready)); throw Trouble(why: no) }
+        step(.installing)
         let r = try remover.moveToTrash([Pick(path: u.app, title: "\(u.name) \(u.installed), before its update", bytes: DiskIndex.exists(u.app), source: "Updates")])
-        if let no = r.refused.first { try? fm.removeItem(atPath: String(ready)); throw Trouble(why: no.reason) }
+        if let no = r.refused.first { try? fm.removeItem(atPath: String(ready)); throw Trouble(why: no.reason.contains("permission") ? "macOS blocked the change. Allow Purify in System Settings, Privacy & Security, App Management." : no.reason) }
         do { try fm.moveItem(atPath: String(ready), toPath: u.app) }
         catch { _ = remover.putBack(r.done.id); try? fm.removeItem(atPath: String(ready)); throw Trouble(why: "The swap failed, so the old version was put back.") }
+        guard identity(u.app) == old, versions(u.app) == v else { throw Trouble(why: "The new version didn't arrive in one piece. The old one is in the Trash, and you can put it back.") }
     }
 
     static func digest(_ file: String) throws -> String {
@@ -207,10 +251,11 @@ public enum Updates {
         return s.finalize().map { String(format: "%02x", $0) }.joined()
     }
     /// The maker's ten-letter team code from a valid signature.
-    public static func team(_ path: String) -> String? {
+    public static func team(_ path: String) -> String? { team(path, whole: true) }
+    static func team(_ path: String, whole: Bool) -> String? {
         var code: SecStaticCode?, info: CFDictionary?
         guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess, let code,
-              SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate), nil) == errSecSuccess,
+              SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: whole ? kSecCSCheckAllArchitectures | kSecCSStrictValidate : kSecCSCheckAllArchitectures | kSecCSDoNotValidateResources), nil) == errSecSuccess,
               SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess else { return nil }
         return (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String
     }

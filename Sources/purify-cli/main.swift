@@ -1,4 +1,4 @@
-// Read-only report. This tool never calls Remover.
+// Read-only report. The one exception is --try-updates, which only runs on a sample home.
 import Foundation
 import PurifyCore
 
@@ -28,6 +28,20 @@ if CommandLine.arguments.contains("--updates") {
     let a = await Updates.find(Updates.installed(Apps.bundles(in: appFolders)))
     print("\(a.checked) apps checked, \(a.updates.count) newer versions, not found: \(a.unknown.joined(separator: ", "))")
     for u in a.updates { print("   \(u.name) \(u.installed) -> \(u.latest) [\(u.from)] \(u.download == nil ? "opens a page" : "can install")") }
+    exit(0)
+}
+if CommandLine.arguments.contains("--try-updates") {
+    // Real downloads and checks on copies of apps, to prove that updating works without touching the apps in use.
+    guard env["PURIFY_HOME"] != nil else { print("Only for a sample home."); exit(1) }
+    let r = Remover(home: home, historyFile: URL(fileURLWithPath: home + "/.purify/try.json")) { u in
+        let t = home + "/.Trash/" + UUID().uuidString + "-" + u.lastPathComponent
+        try FileManager.default.createDirectory(atPath: home + "/.Trash", withIntermediateDirectories: true); try FileManager.default.moveItem(atPath: u.path, toPath: t); return URL(fileURLWithPath: t)
+    }
+    for u in await Updates.find(Updates.installed(Apps.bundles(in: appFolders))).updates {
+        let began = Date()
+        do { try await Updates.install(u, key: Bundle(path: u.app)?.infoDictionary?["SUPublicEDKey"] as? String, remover: r) { _ in }; print("\(u.name): \(u.installed) -> \(Updates.installed([(u.app, u.bundleID)]).first?.short ?? "?") in \(Int(Date().timeIntervalSince(began))) s") }
+        catch { print("\(u.name): \((error as? Updates.Trouble)?.why ?? "\(error)")") }
+    }
     exit(0)
 }
 let space = DiskSpace.now(home)

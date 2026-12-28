@@ -27,7 +27,7 @@ It finds malware Apple already knows. It can't recognise brand-new threats or lo
 
 ## When it goes online
 
-Only when you press Check for updates, install an update, or test your internet speed. The update check asks the App Store about App Store apps, asks makers about their own apps, and downloads Homebrew's whole public list, so Homebrew never learns which apps you have. Apple and each maker see only the question about their own apps. An update is installed only if its signature matches the maker of the app you already have and Apple has approved it. The old version goes to the Trash. The speed test is Apple's own `networkQuality`.
+Only when you press Check for updates, install an update, or test your internet speed. The update check asks the App Store about App Store apps, asks makers about their own apps, and downloads Homebrew's whole public list, so Homebrew never learns which apps you have. Apple and each maker see only the question about their own apps. An update is installed only if its signature matches the maker of the app you already have and Apple has approved it. The old version goes to the Trash. If the connection drops, the download waits and carries on. An open app is closed only after you agree, right before the swap, and opens again afterwards. The speed test is Apple's own `networkQuality`.
 
 ## Glass and fire
 
@@ -39,7 +39,7 @@ The window is tinted glass over your desktop, with one colour per page. Removing
 - Refused: system folders, your main folders themselves, anything outside the home and Applications folders, and files that changed since the scan.
 - Right before each move it checks again that the app is closed and that the copy you are keeping is still there.
 - Scanning never downloads iCloud-only files.
-- Networking is limited to `Sources/PurifyCore/Updates.swift` and `NetworkSpeed`, and only runs when you ask.
+- Networking is limited to `Updates.swift`, `Fetch.swift` and `NetworkSpeed` in `Sources/PurifyCore`, and only runs when you ask.
 - Emptying the Trash and Delete for good are the only permanent actions, and both ask first.
 
 ## Build and test

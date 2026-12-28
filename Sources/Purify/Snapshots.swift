@@ -30,7 +30,14 @@ import PurifyCore
         try? await Task.sleep(for: .seconds(6))   // time for the emoji
         if m.isSample {
             await m.checkUpdates(); print("updates:", m.updates.map { $0.updates.map { "\($0.name) \($0.installed) \($0.latest)" } } ?? [], "malware:", m.malware?.findings.map(\.title) ?? [])
-            if let u = m.newVersions.first { await m.install(u); print("install of an unsigned sample:", m.updateTrouble[u.app] ?? "went in") }
+            if let u = m.newVersions.first { m.install([u]); await m.updateWorker?.value; print("install of an unsigned sample:", m.updateTrouble[u.app] ?? (m.updated.contains(u.app) ? "went in" : "not started, it has no direct download")) }
+            // Every state an update can be in, on made-up apps.
+            let real = m.updates, site = URL(string: "https://example.com/a.dmg")
+            let steps: [Updates.Step?] = [nil, .waiting, .offline, .downloading(84_000_000, of: 210_000_000), .checking, .closing, .installing, nil, nil]
+            m.updates?.updates = steps.indices.map { AppUpdate(app: "/sample/App \($0 + 1).app", name: "App \($0 + 1)", bundleID: "sample.\($0)", installed: "1.\($0)", latest: "2.\($0)", from: .maker, page: site, download: site) }
+            for (u, s) in zip(m.updates?.updates ?? [], steps) { m.installing[u.app] = s }
+            m.updateTrouble["/sample/App 8.app"] = "The download didn't finish. The network connection was lost."; m.updated.insert("/sample/App 9.app")
+            m.go(.apps); m.screen = .updates; await shot("update-states"); m.installing = [:]; m.updates = real
         }
         if m.isSample, let bad = m.threats.first {   // the same harmless test file arrives while the app is open
             try? await Task.sleep(for: .seconds(2)); try? FileManager.default.copyItem(atPath: bad.file, toPath: m.home + "/Downloads/second-player.com"); try? await Task.sleep(for: .seconds(8))
