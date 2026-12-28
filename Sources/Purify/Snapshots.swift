@@ -16,6 +16,7 @@ import PurifyCore
             v.cacheDisplay(in: v.bounds, to: rep)
             try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/\(name).png"))
         }
+        if ProcessInfo.processInfo.environment["SNAP_STORE"] == "1" { w.setFrame(NSRect(x: -4000, y: 0, width: 1200, height: 750), display: true) }
         if let h = ProcessInfo.processInfo.environment["SNAP_WIDE"], h == "1" { w.setFrame(NSRect(x: -4000, y: 0, width: 960, height: 640), display: true) }
         await shot("00-start")
         for s in Section.allCases.dropLast() { m.go(s); await shot("a-\(s.rawValue.replacingOccurrences(of: " ", with: "-"))-before") }
@@ -30,7 +31,7 @@ import PurifyCore
         m.openApp = m.apps?.first?.id
         try? await Task.sleep(for: .seconds(6))   // time for the emoji
         if m.isSample {
-            await m.checkUpdates(); print("updates:", m.updates.map { $0.updates.map { "\($0.name) \($0.installed) \($0.latest)" } } ?? [], "malware:", m.malware?.findings.map(\.title) ?? [])
+            if !Edition.store { await m.checkUpdates() }; print("updates:", m.updates.map { $0.updates.map { "\($0.name) \($0.installed) \($0.latest)" } } ?? [], "malware:", m.malware?.findings.map(\.title) ?? [])
             if let u = m.newVersions.first { m.install([u]); await m.updateWorker?.value; print("install of an unsigned sample:", m.updateTrouble[u.app] ?? (m.updated.contains(u.app) ? "went in" : "not started, it has no direct download")) }
             // Every state an update can be in, on made-up apps.
             let real = m.updates, site = URL(string: "https://example.com/a.dmg")
@@ -38,7 +39,7 @@ import PurifyCore
             m.updates?.updates = steps.indices.map { AppUpdate(app: "/sample/App \($0 + 1).app", name: "App \($0 + 1)", bundleID: "sample.\($0)", installed: "1.\($0)", latest: "2.\($0)", from: .maker, page: site, download: site) }
             for (u, s) in zip(m.updates?.updates ?? [], steps) { m.installing[u.app] = s }
             m.updateTrouble["/sample/App 8.app"] = "The download didn't finish. The network connection was lost."; m.updated.insert("/sample/App 9.app")
-            m.go(.apps); m.screen = .updates; await shot("update-states"); m.installing = [:]; m.updates = real
+            if !Edition.store { m.go(.apps); m.screen = .updates }; await shot("update-states"); m.installing = [:]; m.updates = real
         }
         if m.isSample, let bad = m.threats.first {   // the same harmless test file arrives while the app is open
             try? await Task.sleep(for: .seconds(2)); try? FileManager.default.copyItem(atPath: bad.file, toPath: m.home + "/Downloads/second-player.com"); try? await Task.sleep(for: .seconds(8))
@@ -46,7 +47,7 @@ import PurifyCore
         }
         for s in Section.allCases.dropLast() { m.go(s); await shot("c-\(s.rawValue.replacingOccurrences(of: " ", with: "-"))") }
         do {
-            for (n, s) in Screen.allCases.enumerated() { m.screen = s; if s == .speed || s == .overview { try? await Task.sleep(for: .seconds(s == .overview ? 5 : 2)) }; await shot("\(n + 1)-\(s.rawValue.replacingOccurrences(of: " ", with: "-"))") }
+            for (n, s) in Screen.allCases.enumerated() where Section.allCases.contains(where: { $0.pages.contains(s) }) { m.screen = s; if s == .speed || s == .overview { try? await Task.sleep(for: .seconds(s == .overview ? 5 : 2)) }; await shot("\(n + 1)-\(s.rawValue.replacingOccurrences(of: " ", with: "-"))") }
         }
         // Further into the map, where app folders and unknown names are.
         m.screen = .map

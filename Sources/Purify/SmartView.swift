@@ -63,7 +63,7 @@ struct SmartView: View {
             GroupTitle(title: "Big files unchanged for a year", detail: "They may still matter to you.") { SelectAll(items: old) }
             ForEach(old) { i in ItemRow(item: i, among: old) }
         }
-        if !apps.isEmpty {
+        if !Edition.store, !apps.isEmpty {
             GroupTitle(title: "Apps not opened in six months", detail: "Uninstall them from Apps.") { EmptyView() }
             ForEach(apps) { a in
                 Row(tap: { m.openApp = a.id; m.screen = .apps }) {

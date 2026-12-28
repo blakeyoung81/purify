@@ -46,7 +46,7 @@ enum Phase: Equatable { case idle, working(String), ready }
     @Published var malwareEverything = false
     /// Threats noticed as they arrived.
     @Published var caught: [Finding] = []
-    @Published var watching = UserDefaults.standard.object(forKey: Watch.key) as? Bool ?? true { didSet { UserDefaults.standard.set(watching, forKey: Watch.key); if watching { watch.start() } else { watch.stop() } } }
+    @Published var watching = UserDefaults.standard.object(forKey: Watch.key) as? Bool ?? !Edition.store { didSet { UserDefaults.standard.set(watching, forKey: Watch.key); if watching { watch.start() } else { watch.stop() } } }
     lazy var watch = Watch(home: home) { [weak self] f in guard let self else { return }; let have = Set(self.findings.map(\.file)); self.caught += f.filter { !have.contains($0.file) && !self.isKept($0.remove) } }
     var findings: [Finding] { let known = Set(malware?.findings.map(\.file) ?? []); return caught.filter { !known.contains($0.file) } + (malware?.findings ?? []) }
     @Published var traces: [Trace] = []
@@ -123,8 +123,8 @@ enum Phase: Equatable { case idle, working(String), ready }
     init() {
         let sample = ProcessInfo.processInfo.environment["PURIFY_HOME"]
         isSample = sample != nil
-        home = sample ?? NSHomeDirectory()
-        appFolders = sample.map { [$0 + "/Applications"] } ?? ["/Applications", NSHomeDirectory() + "/Applications"]
+        home = sample ?? Edition.home
+        appFolders = sample.map { [$0 + "/Applications"] } ?? ["/Applications", Edition.home + "/Applications"]
         support = sample.map { $0 + "/.purify" } ?? NSHomeDirectory() + "/Library/Application Support/Purify"
         // The app was called Tidemark until version 3. Its history comes along, so earlier cleanups can still be put back.
         let old = NSHomeDirectory() + "/Library/Application Support/Tidemark"
@@ -150,6 +150,7 @@ enum Phase: Equatable { case idle, working(String), ready }
     // MARK: scanning
 
     func scan() async {
+        guard isSample || Access.shared.enter() else { return }
         cancel.cancel(); Access.shared.check(home)
         let flag = CancelFlag(); cancel = flag
         phase = .working("Reading your disk"); progress = ScanProgress()
@@ -330,7 +331,7 @@ enum Phase: Equatable { case idle, working(String), ready }
     func emptyTrash() async {
         emptying = true; defer { emptying = false }
         let remover = remover, left = await Task.detached { remover.emptyTrash() }.value
-        if left < 0 { NSWorkspace.shared.open(URL(fileURLWithPath: home + "/.Trash")); notice = "macOS keeps the Trash private. Empty it in Finder, or turn on Full Disk Access for Purify." }
+        if left < 0 { NSWorkspace.shared.open(URL(fileURLWithPath: home + "/.Trash")); notice = "macOS keeps the Trash private. Empty it in Finder" + (Edition.store ? "." : ", or turn on Full Disk Access for Purify.") }
         else if left > 0 { notice = "\(plural(left, "item")) could not be deleted, usually because an app is still using \(left == 1 ? "it" : "them")." }
         refresh()
     }
@@ -428,7 +429,8 @@ enum Phase: Equatable { case idle, working(String), ready }
         let flag = cancel
         while apps == nil, !flag.isCancelled { try? await Task.sleep(for: .milliseconds(200)) }
         smartRan = true
-        async let shield: Void = malware == nil || again ? scanMalware() : ()
+        let look = !Edition.store && (malware == nil || again)
+        async let shield: Void = look ? scanMalware() : ()
         for i in safeItems { set(i, true) }
         if duplicates == nil { await findDuplicates() }
         if photos == nil, !flag.isCancelled { await findPhotos() }

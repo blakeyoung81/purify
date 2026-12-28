@@ -5,6 +5,7 @@ import PurifyCore
 enum Section: String, CaseIterable, Identifiable {
     case smart = "Smart Scan", cleanup = "Cleanup", protection = "Protection", speed = "Speed", apps = "Apps", clutter = "Clutter", map = "Disk", cloud = "Cloud", history = "Cleanup history"
     var id: String { rawValue }
+    static let allCases: [Section] = Edition.store ? [.smart, .cleanup, .clutter, .map, .history] : [.smart, .cleanup, .protection, .speed, .apps, .clutter, .map, .cloud, .history]
     var pages: [Screen] {
         switch self {
         case .smart: [.smart]
@@ -111,7 +112,9 @@ struct RoundButton: View {
 struct Gem: View {
     let screen: Screen, size: CGFloat
     var busy = false, drip = false
-    @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.accessibilityReduceMotion) private var calm
+    @Environment(\.controlActiveState) private var window
+    private var still: Bool { calm || (!busy && Motion.rests(window)) }
     var body: some View {
         TimelineView(.animation(minimumInterval: 1 / 30, paused: still)) { t in
             let s = t.date.timeIntervalSinceReferenceDate
@@ -237,6 +240,10 @@ struct Landing: View {
         switch section {
         case .smart:
             guard m.smartRan else { return [] }
+            if Edition.store {
+                return [Card(screen: .junk, name: "Safe to clear", value: size(m.safeItems.reduce(0) { $0 + $1.total }), hint: "See the list") { m.screen = .smart }]
+                    + [Screen.downloads, .big, .duplicates, .photos].map { s in page(s, m.bytes(for: s).map { size($0) } ?? "None") }
+            }
             return [Card(screen: .junk, name: "Safe to clear", value: size(m.safeItems.reduce(0) { $0 + $1.total }), hint: "See the list") { m.screen = .smart },
                     part(.protection, m.malwareProgress != nil ? "…" : m.malware == nil ? "Not checked" : m.threats.isEmpty ? "Clear" : "\(m.threats.count)"),
                     part(.speed, "\(m.startup.filter { $0.runsAtLogin }.count) at login"), part(.clutter, size([Screen.downloads, .big, .duplicates, .photos].compactMap { m.bytes(for: $0) }.reduce(0, +))),

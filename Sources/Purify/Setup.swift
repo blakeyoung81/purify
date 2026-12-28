@@ -15,6 +15,7 @@ import PurifyCore
 
     init() {
         guard real else { return }
+        if Edition.store { on = Self.reopen(); step = on || UserDefaults.standard.bool(forKey: "setupDeclined") ? nil : .ask; return }
         on = FullAccess.isOn()
         let d = UserDefaults.standard
         step = Self.first(on: on, started: d.bool(forKey: "setupStarted"), done: d.bool(forKey: "setupDone"), declined: d.bool(forKey: "setupDeclined"))
@@ -27,11 +28,41 @@ import PurifyCore
     }
     private func finish() { let d = UserDefaults.standard; d.set(true, forKey: "setupDone"); d.set(false, forKey: "setupStarted") }
     /// Before each scan: with access everything is read, without it the folders macOS asks about one by one are left out.
-    func check(_ home: String) { if real { on = FullAccess.isOn() }; Fence.set(home: home, access: on) }
+    func check(_ home: String) { if real, !Edition.store { on = FullAccess.isOn() }; Fence.set(home: home, access: on && !Edition.store) }
+
+    // MARK: the store edition
+
+    /// The sandbox lets the app into a folder once it has been picked in macOS's own window, and remembers that in a bookmark.
+    private static func reopen() -> Bool {
+        if let d = UserDefaults.standard.data(forKey: "homeFolder") {
+            var stale = false
+            if let u = try? URL(resolvingBookmarkData: d, options: .withSecurityScope, bookmarkDataIsStale: &stale), u.path == Edition.home, u.startAccessingSecurityScopedResource() {
+                if stale { keep(u) }
+                return true
+            }
+        }
+        return FileManager.default.isReadableFile(atPath: Edition.home + "/Library/Caches")   // a test build that is let in from the start
+    }
+    private static func keep(_ u: URL) { if let d = try? u.bookmarkData(options: .withSecurityScope) { UserDefaults.standard.set(d, forKey: "homeFolder") } }
+    /// Whether a scan can start. Asks for the home folder if it was never chosen.
+    func enter() -> Bool { if Edition.store, real, !on { chooseHome() }; return !Edition.store || !real || on }
+    func chooseHome() {
+        guard real else { return }
+        let p = NSOpenPanel()
+        p.canChooseFiles = false; p.canChooseDirectories = true; p.showsHiddenFiles = false
+        p.directoryURL = URL(fileURLWithPath: Edition.home); p.prompt = "Let Purify look"; p.message = "This is your home folder. Click “Let Purify look”."
+        guard p.runModal() == .OK, let u = p.url else { return }
+        guard u.standardizedFileURL.path == Edition.home else { wrong = true; return }
+        Self.keep(u); on = true; wrong = false; step = step == nil ? nil : .ready
+    }
+    /// Some other folder was picked.
+    @Published private(set) var wrong = false
+
 
     /// Opens the right page of System Settings and puts a small card with Purify's icon next to it.
     func openSettings() {
         guard real else { return }
+        if Edition.store { chooseHome(); return }
         let d = UserDefaults.standard, again = d.bool(forKey: "setupTried") || (d.bool(forKey: "setupDone") && !d.bool(forKey: "setupDeclined"))
         d.set(true, forKey: "setupStarted"); d.set(true, forKey: "setupTried"); if step != .old { step = again && step != .drag ? .old : .drag }
         NSWorkspace.shared.open(FullAccess.settings)
@@ -143,31 +174,34 @@ struct SetupView: View {
             Text(line).font(.system(size: 14)).foregroundStyle(Color.quiet).multilineTextAlignment(.center).lineSpacing(2).frame(maxWidth: 440).padding(.top, 10)
             if step != .ready {
                 VStack(alignment: .leading, spacing: 14) {
+                    if Edition.store { row(1, "Open the folder window", false); row(2, "Click “Let Purify look”", false) } else {
                     if step == .old { row(1, "Click Purify in the list and press the minus button", false); row(2, "Drag Purify into the list and switch it on", false) }
                     else { row(1, "Open System Settings", step != .ask); row(2, "Drag Purify into the list and switch it on", step == .added) }
                     row(3, "Quit and reopen Purify", false)
+                    }
                 }.padding(.vertical, 20).padding(.horizontal, 26).pane(20).padding(.top, 28)
             }
             HStack(spacing: 10) {
                 switch step {
-                case .ask: Button("Open System Settings") { a.openSettings() }.buttonStyle(.primaryLarge).keyboardShortcut(.defaultAction)
+                case .ask: Button(Edition.store ? "Choose Home Folder…" : "Open System Settings") { a.openSettings() }.buttonStyle(.primaryLarge).keyboardShortcut(.defaultAction)
                 case .old: Button("Quit and reopen") { a.restart() }.buttonStyle(.quiet); Button("Open System Settings") { a.openSettings() }.buttonStyle(.primaryLarge).keyboardShortcut(.defaultAction)
                 case .drag, .added: Button("Show System Settings again") { a.openSettings() }.buttonStyle(.quiet); Button("Quit and reopen") { a.restart() }.buttonStyle(.primaryLarge).keyboardShortcut(.defaultAction)
                 case .ready: Button("Start") { a.done() }.buttonStyle(.primaryLarge).keyboardShortcut(.defaultAction)
                 }
             }.padding(.top, 28)
-            if step != .ready { Button("Not now") { a.skip() }.buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(Color.quiet).padding(.top, 16).help("Purify works without it, but leaves out other apps' folders, Mail, Photos and cloud drives. You can turn it on later under Protection, Permissions.") }
+            if step != .ready { Button("Not now") { a.skip() }.buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(Color.quiet).padding(.top, 16).help(Edition.store ? "Purify can't scan until you choose the folder. It asks again when you press Scan." : "Purify works without it, but leaves out other apps' folders, Mail, Photos and cloud drives. You can turn it on later under Protection, Permissions.") }
             Spacer(minLength: 20)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    private var title: String { step == .ready ? "All set" : step == .ask ? "Let Purify see the whole disk" : step == .old ? "macOS kept an old entry" : step == .added ? "Added. Now reopen Purify" : "Drag it in, then reopen" }
+    private var title: String { step == .ready ? "All set" : step == .ask ? (Edition.store ? "Let Purify see your files" : "Let Purify see the whole disk") : step == .old ? "macOS kept an old entry" : step == .added ? "Added. Now reopen Purify" : "Drag it in, then reopen" }
     private var line: String {
         switch step {
+        case .ask where Edition.store: a.wrong ? "That was another folder. Purify needs your home folder, the one with the house icon and your name." : "A window opens on your home folder. Click “Let Purify look” there. You do this once, and nothing it reads leaves this Mac."
         case .ask: "macOS calls this Full Disk Access. You turn it on once, and Purify doesn't ask again. Nothing it reads leaves this Mac."
         case .old: "Purify may look switched on, but macOS tied that entry to an earlier version and still keeps this one out. Take it out once and add Purify again. Later updates keep the access."
         case .added: "Check that the switch next to Purify is on. The access starts when Purify opens again."
         case .drag: "macOS may offer to quit and reopen Purify by itself. Either way works."
-        case .ready: "Purify can see everything now and won't ask again."
+        case .ready: Edition.store ? "Purify can look through your home folder now. macOS may still ask about Desktop, Documents or Downloads once." : "Purify can see everything now and won't ask again."
         }
     }
     private func row(_ n: Int, _ text: String, _ done: Bool) -> some View {

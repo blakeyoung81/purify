@@ -1,3 +1,4 @@
+import StoreKit
 import SwiftUI
 import PurifyCore
 
@@ -10,7 +11,7 @@ import PurifyCore
 /// Whether the menu bar view is on. Kept apart from the model, so the app's windows and menus are not rebuilt at every change.
 @MainActor final class MenuSwitch: ObservableObject {
     static let shared = MenuSwitch()
-    let allowed = ProcessInfo.processInfo.environment["PURIFY_HOME"] == nil && !CommandLine.arguments.contains("--snapshots")
+    let allowed = !Edition.store && ProcessInfo.processInfo.environment["PURIFY_HOME"] == nil && !CommandLine.arguments.contains("--snapshots")
     @Published private(set) var on: Bool
     init() { on = allowed && UserDefaults.standard.object(forKey: "menuBar") as? Bool ?? true; Delegate.stays = on }
     /// SwiftUI writes the same value back while it builds the menu bar, so only a real change counts.
@@ -21,6 +22,7 @@ struct PurifyApp: App {
     @NSApplicationDelegateAdaptor private var delegate: Delegate
     @State private var m = Model()
     @ObservedObject private var menu = MenuSwitch.shared
+    @ObservedObject private var tips = Tip.shared
     var body: some Scene {
         Window("Purify", id: "main") {
             RootView().environmentObject(m).frame(minWidth: 960, minHeight: 640).task { if m.watching, Access.shared.step == nil, UserDefaults.standard.bool(forKey: "scannedMalware") { m.watch.start() }; await Snapshots.runIfAsked(m) }
@@ -29,7 +31,7 @@ struct PurifyApp: App {
         .defaultSize(width: 1140, height: 760)
         .commands {
             CommandGroup(replacing: .newItem) { Button("Scan again") { Task { await m.scan() } }.keyboardShortcut("r") }
-            CommandGroup(replacing: .help) { if let tip = Tip.link { Button("Leave a Tip…") { NSWorkspace.shared.open(tip) } } }
+            CommandGroup(replacing: .help) { if let tip = tips.link { Button("Leave a Tip…") { NSWorkspace.shared.open(tip) } } }
             CommandMenu("Go") { GoMenu(m: m) }
             CommandMenu("Cleanup") { ReviewItem(m: m) }
         }
@@ -38,7 +40,15 @@ struct PurifyApp: App {
 }
 
 /// Purify is free. A tip opens in the browser, unlocks nothing and is never asked for.
-enum Tip { static let link = URL(string: "https://buy.stripe.com/14A4gA2mY5vhcyWaPQ9MY00") }
+/// The store edition shows it only where Apple allows links to other ways to pay, which is the United States storefront.
+@MainActor final class Tip: ObservableObject {
+    static let shared = Tip()
+    @Published private(set) var link: URL?
+    init() {
+        let page = URL(string: "https://buy.stripe.com/14A4gA2mY5vhcyWaPQ9MY00")
+        if Edition.store { Task { if await Storefront.current?.countryCode == "USA" { link = page } } } else { link = page }
+    }
+}
 
 private struct GoMenu: View {
     @ObservedObject var m: Model
@@ -116,8 +126,8 @@ struct RootView: View {
 
     /// The one quiet sign that something is missing.
     var limited: some View {
-        Button { access.openSettings() } label: { Label("Some folders are left out", systemImage: "lock.fill").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.ink).padding(.horizontal, 12).frame(height: 30).floating(15) }
-            .buttonStyle(.plain).help("Without Full Disk Access, Purify leaves out other apps' folders, Mail, Photos and cloud drives, so macOS doesn't ask about each one. Click to turn it on.")
+        Button { access.openSettings() } label: { Label(Edition.store ? "Choose your home folder" : "Some folders are left out", systemImage: "lock.fill").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.ink).padding(.horizontal, 12).frame(height: 30).floating(15) }
+            .buttonStyle(.plain).help(Edition.store ? "Purify can only look at the folder you choose. Pick your home folder once." : "Without Full Disk Access, Purify leaves out other apps' folders, Mail, Photos and cloud drives, so macOS doesn't ask about each one. Click to turn it on.")
     }
 
     /// One tray for the whole app, so choices from different screens are reviewed together.
@@ -218,7 +228,7 @@ struct ReviewSheet: View {
             }
             footer {
                 if waiting { Button("Put back") { m.putBack(r.done) }.buttonStyle(.quiet); Button("Burn…", role: .destructive) { confirmDelete = true }.buttonStyle(.quietWarning).disabled(m.burning) }
-                Spacer(); if moved > 0, let tip = Tip.link { Button { NSWorkspace.shared.open(tip) } label: { Label("Leave a tip", systemImage: "heart") }.buttonStyle(.quiet).help("Purify is free. A tip opens in your browser.") }
+                Spacer(); if moved > 0, let tip = Tip.shared.link { Button { NSWorkspace.shared.open(tip) } label: { Label("Leave a tip", systemImage: "heart") }.buttonStyle(.quiet).help("Purify is free. A tip opens in your browser.") }
                 Button("Done") { dismiss() }.buttonStyle(.primary).keyboardShortcut(.defaultAction)
             }
         }.confirmationDialog("Burn \(size(r.done.bytesInTrash))?", isPresented: $confirmDelete) { Button("Burn for good", role: .destructive) { Task { await Burner.shared.burn("review", tint: m.screen) { await m.burn(r.done) } } } } message: { Text("These items leave the Trash and can't be put back. Other things in your Trash are not touched.") }

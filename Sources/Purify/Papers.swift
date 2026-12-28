@@ -13,7 +13,10 @@ struct Papers: View {
     /// Shows this many sheets instead of the disk.
     var count: Int?
     @State private var began = Date()
-    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var played = false
+    @Environment(\.accessibilityReduceMotion) private var calm
+    @Environment(\.controlActiveState) private var window
+    private var still: Bool { calm || (!busy && Motion.rests(window)) }
     static let room = 40   // sheets in a full tray
 
     var body: some View {
@@ -23,7 +26,7 @@ struct Papers: View {
                 c.translateBy(x: margin, y: margin)
                 Self.draw(&c, CGSize(width: size.width - margin * 2, height: size.height - margin * 2), sheets, loose: max(0, loose), busy: busy && !still, at: still ? 1000 : t.date.timeIntervalSince(began), moving: !still)
             }
-        }.padding(-margin).allowsHitTesting(false).onAppear { began = Date() }.accessibilityHidden(true)
+        }.padding(-margin).allowsHitTesting(false).onAppear { began = Date(); played = !still }.onChange(of: still) { if !still, !played { began = Date(); played = true } }.accessibilityHidden(true)
     }
     /// The colours of a pile that stands for the disk before anything is known about it.
     static let plain: [(share: Double, color: Color)] = Color.shades.prefix(6).enumerated().map { (1 / Double($0 + 1), $1) }.reversed()
@@ -97,6 +100,12 @@ struct Papers: View {
         for k in 1...3 { c.stroke(Path { p in p.move(to: low[k]); p.addLine(to: high[k]) }, with: .color(.white.opacity(0.3)), lineWidth: 1) }
         c.stroke(path(high), with: .color(.white.opacity(0.4)), lineWidth: 1)
     }
+}
+
+/// Pictures stand still while you work in another app, so an open Purify costs next to nothing.
+enum Motion {
+    private static let filming = CommandLine.arguments.contains("--snapshots")
+    static func rests(_ s: ControlActiveState) -> Bool { s == .inactive && !filming }
 }
 
 /// Sheets that leave a card when its things went to the Trash.

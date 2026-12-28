@@ -48,6 +48,10 @@ The window is tinted glass over your desktop, with one colour per page. **Delete
 
 Purify is free, and nothing in it is locked. If you like it you can [leave a tip](https://buy.stripe.com/14A4gA2mY5vhcyWaPQ9MY00).
 
+## The App Store edition
+
+`bash scripts/package-store.sh` builds a lighter edition for the Mac App Store in `build/store`. It runs in Apple's sandbox and works in the home folder you choose. It has no app updates, repairs, malware scan, permission list or cloud page, because the sandbox rules those out. Its store texts are in [docs/store](docs/store/listing.md), and the [privacy policy](PRIVACY.md) covers both editions.
+
 ## Build and test
 
 ```bash

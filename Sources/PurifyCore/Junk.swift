@@ -49,8 +49,15 @@ public struct RunningApps {
             // Some apps name their folder after themselves, such as Logs/Claude.
             if a.activationPolicy == .regular, let n = a.localizedName { d[n.lowercased()] = n }
         }
-        let all = Processes.paths().map(\.path), home = NSHomeDirectory() + "/"
-        return RunningApps(ids: d, tools: Processes.tools(all), programs: Array(Set(all.filter { $0.hasPrefix(home) })))
+        let all = Processes.paths().map(\.path), home = Edition.home + "/"
+        return RunningApps(ids: d, tools: Edition.store ? recent(Edition.home) : Processes.tools(all), programs: Array(Set(all.filter { $0.hasPrefix(home) })))
+    }
+    /// The sandbox hides command line tools. One whose folder changed in the last half hour counts as running.
+    static func recent(_ home: String, now: Date = Date()) -> Set<String> {
+        Set([(".claude", "Claude Code"), (".codex", "Codex"), (".ollama", "Ollama"), (".lmstudio", "LM Studio"), (".local/share/opencode", "opencode"), (".gemini", "Antigravity")].compactMap { folder, tool in
+            let dir = home + "/" + folder, all = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
+            return ([dir] + all.map { dir + "/" + $0 }).contains { ((try? FileManager.default.attributesOfItem(atPath: $0))?[.modificationDate] as? Date).map { now.timeIntervalSince($0) < 1800 } ?? false } ? tool : nil
+        })
     }
     /// The open app that is using this path, if any. Checked again right before removal.
     public func using(_ path: String) -> String? {

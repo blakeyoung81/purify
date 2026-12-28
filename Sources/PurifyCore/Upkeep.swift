@@ -27,14 +27,19 @@ public enum Upkeep {
 
     static func plain(_ command: String) -> Outcome { finish(process("/bin/sh", ["-c", command])) }
     static func asAdmin(_ command: String, why: String) -> Outcome {
+        #if STORE
+        return .stopped
+        #else
         let q = { (s: String) in s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") }
         let r = process("/usr/bin/osascript", ["-e", "do shell script \"\(q(command))\" with prompt \"Purify wants to do this: \(q(why)).\" with administrator privileges"])
         return r.text.contains("-128") ? .stopped : finish(r)
+        #endif
     }
     private static func finish(_ r: (code: Int32, text: String)) -> Outcome {
         r.code == 0 ? .done : .failed(r.text.split(separator: "\n").last.map(String.init) ?? "macOS gave no reason.")
     }
     static func process(_ tool: String, _ args: [String]) -> (code: Int32, text: String) {
+        if Edition.store { return (-1, "") }
         let p = Process(), pipe = Pipe()
         p.executableURL = URL(fileURLWithPath: tool); p.arguments = args; p.standardOutput = pipe; p.standardError = pipe; p.standardInput = FileHandle.nullDevice
         do { try p.run() } catch { return (-1, error.localizedDescription) }

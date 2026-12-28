@@ -180,6 +180,7 @@ public struct HealthCheck: Identifiable, Sendable {
 
 public enum Health {
     static func run(_ tool: String, _ args: [String]) -> String {
+        if Edition.store { return "" }
         let p = Process(), pipe = Pipe()
         p.executableURL = URL(fileURLWithPath: tool); p.arguments = args; p.standardOutput = pipe; p.standardError = pipe; p.standardInput = FileHandle.nullDevice
         guard (try? p.run()) != nil else { return "" }
@@ -203,7 +204,10 @@ public enum Health {
 public struct DiskSpace: Sendable {
     public let total: Int64, free: Int64, reclaimable: Int64
     public var used: Int64 { total - free }
-    public static func now(_ path: String = NSHomeDirectory()) -> DiskSpace {
+    public static func now(_ path: String = Edition.home) -> DiskSpace {
+        // Pictures of the app show a made-up disk: "total,free" in bytes, only together with a sample home.
+        let e = ProcessInfo.processInfo.environment
+        if e["PURIFY_HOME"] != nil, let d = e["PURIFY_DISK"]?.split(separator: ",").compactMap({ Int64($0) }), d.count == 2 { return DiskSpace(total: d[0], free: d[1], reclaimable: 0) }
         let v = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeAvailableCapacityForImportantUsageKey])
         let free = Int64(v?.volumeAvailableCapacity ?? 0)
         return DiskSpace(total: Int64(v?.volumeTotalCapacity ?? 1), free: free, reclaimable: max(0, (v?.volumeAvailableCapacityForImportantUsage ?? 0) - free))
