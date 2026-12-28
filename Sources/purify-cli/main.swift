@@ -1,12 +1,12 @@
 // Read-only report. This tool never calls Remover.
 import Foundation
-import TidemarkCore
+import PurifyCore
 
 let env = ProcessInfo.processInfo.environment
-let home = env["TIDEMARK_HOME"] ?? NSHomeDirectory()
-let appFolders = env["TIDEMARK_HOME"] == nil ? ["/Applications", home + "/Applications"] : [home + "/Applications"]
+let home = env["PURIFY_HOME"] ?? NSHomeDirectory()
+let appFolders = env["PURIFY_HOME"] == nil ? ["/Applications", home + "/Applications"] : [home + "/Applications"]
 func gb(_ b: Int64) -> String { ByteCountFormatter.string(fromByteCount: b, countStyle: .file).padding(toLength: 11, withPad: " ", startingAt: 0) }
-func timed<T>(_ name: String, _ f: () -> T) -> T { let t = Date(); let r = f(); print("\n## \(name)  (\(String(format: "%.1f", Date().timeIntervalSince(t)))s)"); return r }
+func timed<T>(_ name: String, _ f: () -> T) -> T { let t = Date(); let r = f(); print("\n## \(name)  (\(String(format: "%.1f", Date().timeIntervalSince(t)))s, \(gb(Meter.ownMemory()).trimmingCharacters(in: .whitespaces)) of memory)"); return r }
 setvbuf(stdout, nil, _IOLBF, 0)
 
 let space = DiskSpace.now(home)
@@ -28,7 +28,7 @@ for a in apps.prefix(8) {
     print("   \(gb(a.total)) \(a.name) app \(gb(a.bytes))")
     for p in a.parts.sorted(by: { $0.bytes > $1.bytes }).prefix(8) { print("        \(gb(p.bytes)) \(p.safety)\(p.canPick ? "" : " [listed only]") \(p.title): \(p.path.dropFirst(home.count + 1))") }
 }
-let startup = Startup.scan(home: home, system: env["TIDEMARK_HOME"] == nil, apps: Apps.bundles(in: appFolders))
+let startup = Startup.scan(home: home, system: env["PURIFY_HOME"] == nil, apps: Apps.bundles(in: appFolders))
 print("\n## Startup \(startup.count) items, broken: \(startup.filter(\.broken).map(\.label))")
 for s in startup { print("   \(s.advice) \(s.title) (\(s.label)): \(s.why)") }
 let videos = timed("Similar videos") { SimilarVideos.find(index, home: home) }
@@ -44,3 +44,19 @@ if CommandLine.arguments.contains("--duplicates") {
     print("\(d.count) sets  extra copies \(gb(nominal)) really frees \(gb(d.reduce(0) { $0 + $1.frees })) sharing storage: \(d.filter(\.sharesStorage).count) sets")
     for s in d.prefix(8) { print("   \(gb(s.frees)) \(s.name)\n        keep \(s.copies[0].path) (\(s.keepReason))"); for c in s.copies.dropFirst().prefix(2) { print("        extra \(c.path)") } }
 }
+let ai = timed("AI tools") { AITools(home: home, index: index).scan() }
+for t in ai {
+    print("\(gb(t.bytes)) \(t.name), \(t.items.count) listed, \(t.small.count) small conversations")
+    for i in t.items.prefix(12) { print("   \(gb(i.total)) \(i.kind) \(i.safety) \(i.busy == nil ? "" : "[busy]") \(i.title)  (\(i.why))") }
+}
+let downloads = timed("Downloads") { Downloads.scan(home: home, index: index) }
+for (app, l) in Dictionary(grouping: downloads, by: \.from).sorted(by: { $0.value.count > $1.value.count }) { print("\(gb(l.reduce(0) { $0 + $1.bytes })) \(app), \(l.count) items") }
+let cloud = timed("In iCloud and also here") { CloudCopies.scan(home: home, index: index) }
+print("\(gb(cloud.reduce(0) { $0 + $1.bytes })) in \(cloud.count) files")
+let allowed = timed("Permissions") { Permissions.scan(home: home, system: env["PURIFY_HOME"] == nil) }
+print(allowed.map { $0.map { "\($0.title): \($0.holders.count), \($0.holders.filter(\.gone).count) gone" }.joined(separator: "\n") } ?? "Not readable without Full Disk Access")
+let meter = Meter(); _ = meter.read(); _ = meter.busiest(); Thread.sleep(forTimeInterval: 1)
+let v = timed("Right now") { meter.read() }
+print("memory \(gb(v.memoryUsed)) of \(gb(v.memoryTotal)) pressure \(v.pressure) swap \(gb(v.swap)) cpu \(Int(v.cpu * 100))% up \(Int(v.uptime / 3600))h battery \(v.battery.map { "\($0.percent)% health \($0.health ?? -1) cycles \($0.cycles ?? -1)" } ?? "none")")
+for b in meter.busiest().prefix(6) { print("   \(gb(b.memory)) \(Int(b.cpu * 100))% \(b.name) (\(b.pids.count))") }
+print("Time Machine snapshots: \(LocalSnapshots.timeMachine())")

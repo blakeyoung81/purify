@@ -2,13 +2,13 @@
 import PackageDescription
 
 let package = Package(
-    name: "Tidemark",
+    name: "Purify",
     platforms: [.macOS(.v14)],
     targets: [
         .target(name: "CBulk"),
-        .target(name: "TidemarkCore", dependencies: ["CBulk"], swiftSettings: [.swiftLanguageMode(.v5)]),
-        .executableTarget(name: "Tidemark", dependencies: ["TidemarkCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
-        .executableTarget(name: "tidemark-cli", dependencies: ["TidemarkCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
-        .testTarget(name: "TidemarkCoreTests", dependencies: ["TidemarkCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
+        .target(name: "PurifyCore", dependencies: ["CBulk"], swiftSettings: [.swiftLanguageMode(.v5)]),
+        .executableTarget(name: "Purify", dependencies: ["PurifyCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
+        .executableTarget(name: "purify-cli", dependencies: ["PurifyCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
+        .testTarget(name: "PurifyCoreTests", dependencies: ["PurifyCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
     ]
 )

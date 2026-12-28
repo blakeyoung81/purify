@@ -88,7 +88,7 @@ public struct DuplicateSet: Identifiable {
     public let id: String
     public let name: String
     public let length: Int64
-    /// First is the one Tidemark suggests keeping.
+    /// First is the one Purify suggests keeping.
     public let copies: [Copy]
     public let keepReason: String
     public var frees: Int64 { copies.dropFirst().reduce(0) { $0 + $1.frees } }

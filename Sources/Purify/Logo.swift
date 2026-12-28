@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Drip, the Tidemark droplet: freshly washed and pleased about it. Also drawn into the app icon by scripts/make-icon.swift.
+/// Drip, the Purify droplet: freshly washed and pleased about it. Also drawn into the app icon by scripts/make-icon.swift.
 struct Droplet: Shape {
     func path(in r: CGRect) -> Path {
         let w = r.width, h = r.height

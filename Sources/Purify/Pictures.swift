@@ -1,5 +1,5 @@
 import SwiftUI
-import TidemarkCore
+import PurifyCore
 #if canImport(FoundationModels)
 import FoundationModels
 #endif

@@ -1,5 +1,5 @@
 import SwiftUI
-import TidemarkCore
+import PurifyCore
 
 struct MapTile: Identifiable { let id: String; let name: String; let bytes: Int64; let node: DirNode?; let path: String? }
 
@@ -79,9 +79,10 @@ struct MapView: View {
         let share = Double(t.bytes) / Double(max(1, total)), picked = t.path.map(m.isPicked) ?? false
         let item = items.first { $0.path == t.path }, why = t.path.flatMap { m.refusal($0) }, room = r.width > 76 && r.height > 54
         // Tints of one colour, stronger for bigger shares, so the names stay the most readable thing here.
-        let fill = picked ? Color.buoy.opacity(0.28) : t.node == nil ? Color.soft : Color.deep.opacity(0.12 + min(0.3, share * 0.55))
+        let fill = picked ? Color(0xFF8A4D).opacity(0.55) : t.node == nil ? Color.white.opacity(0.09) : Color.white.opacity(0.13 + min(0.2, share * 0.4))
         return Button { if NSEvent.modifierFlags.contains(.shift), let item { m.tap(item, among: items) } else if let n = t.node { m.trail.append(n) } else if let p = t.path { reveal(p) } } label: {
             RoundedRectangle(cornerRadius: min(10, min(r.width, r.height) / 5)).fill(fill)
+                .overlay(RoundedRectangle(cornerRadius: min(10, min(r.width, r.height) / 5)).strokeBorder(LinearGradient(colors: [.white.opacity(0.35), .white.opacity(0.06)], startPoint: .top, endPoint: .bottom)))
                 .overlay { if hover == t.id { RoundedRectangle(cornerRadius: min(10, min(r.width, r.height) / 5)).strokeBorder(Color.deep, lineWidth: 1.5) } }
                 .overlay(alignment: .topLeading) {
                     if room {

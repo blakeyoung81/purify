@@ -35,20 +35,24 @@ public struct JunkGroup: Identifiable {
 
 public struct RunningApps {
     public let ids: [String: String]   // lowercase bundle id or app name -> name
-    public init(ids: [String: String]) { self.ids = ids }
+    public let tools: Set<String>      // command line tools, such as Claude Code
+    public init(ids: [String: String], tools: Set<String> = []) { self.ids = ids; self.tools = tools }
     public static func current() -> RunningApps {
         var d: [String: String] = [:]
         for a in NSWorkspace.shared.runningApplications { if let b = a.bundleIdentifier { d[b.lowercased()] = a.localizedName ?? b }
             // Some apps name their folder after themselves, such as Logs/Claude.
             if a.activationPolicy == .regular, let n = a.localizedName { d[n.lowercased()] = n }
         }
-        return RunningApps(ids: d)
+        return RunningApps(ids: d, tools: Processes.tools())
     }
     /// The open app that is using this path, if any. Checked again right before removal.
     public func using(_ path: String) -> String? {
         if path.hasSuffix(".app"), let id = Bundle(path: path)?.bundleIdentifier { return ids[id.lowercased()] }
         if path.hasSuffix("/Caches/Google/Chrome") { return ids["com.google.chrome"] }
         if path.contains("/Library/Developer/Xcode/DerivedData") { return ids["com.apple.dt.xcode"] }
+        // Conversations are checked by when they were last used, because one can be old while the tool is open.
+        for (folder, tool) in [("/.claude/", "Claude Code"), ("/.codex/", "Codex"), ("/.gemini/", "Antigravity"), ("/.ollama/", "Ollama"), ("/.lmstudio/", "LM Studio"), ("/opencode", "opencode")]
+            where tools.contains(tool) && path.contains(folder) && !["/projects/", "sessions/", "/brain/", "/conversations/"].contains(where: path.contains) { return tool }
         guard path.contains("/Library/") || path.contains("/.cache/") else { return nil }
         // Anything inside an app's own folder belongs to that app, however deep it is.
         if let inside = path.components(separatedBy: "/Library/").dropFirst().first {
@@ -149,7 +153,7 @@ public struct JunkScanner {
                     continue
                 }
                 // macOS manages its own caches, and iCloud keeps files in transit in CloudKit.
-                if Guard.isSystemOwned(name) { continue }
+                if Guard.isSystemOwned(name) || AITools.cacheFolders.contains(name) { continue }
                 if let k = Self.known[name.lowercased()] {
                     out.append(item(path, k.title, k.safety, k.why, owner: name)); continue
                 }
@@ -203,14 +207,16 @@ public struct JunkScanner {
     private func backups() -> JunkGroup {
         let node = index.node(at: "\(home)/Library/Application Support/MobileSync/Backup")
         return group("backups", "iPhone and iPad backups", "iphone", "Local device backups.", (node?.children ?? []).map {
-            item($0.path, "Backup \($0.name.prefix(8))", .review, "This may be your only backup of that device.")
+            let info = NSDictionary(contentsOfFile: $0.path + "/Info.plist"), name = info?["Device Name"] as? String ?? "Backup \($0.name.prefix(8))"
+            let when = (info?["Last Backup Date"] as? Date).map { ", made \($0.formatted(date: .abbreviated, time: .omitted))" } ?? ""
+            return item($0.path, name, .review, "\(info?["Product Name"] as? String ?? "Device backup")\(when). This may be your only backup of it.")
         })
     }
 
     private func leftovers() -> JunkGroup {
         guard !installed.isEmpty else { return group("leftovers", "", "", "", []) }
         var out: [JunkItem?] = []
-        for folder in ["Application Support", "HTTPStorages", "WebKit", "Saved Application State"] {
+        for folder in ["Application Support", "Containers", "HTTPStorages", "WebKit", "Saved Application State"] {
             for child in index.node(at: "\(home)/Library/\(folder)")?.children ?? [] {
                 let id = child.name.lowercased().replacingOccurrences(of: ".savedstate", with: "")
                 guard id.split(separator: ".").count >= 3, !Guard.isSystemOwned(id), !isInstalled(id) else { continue }
@@ -234,6 +240,6 @@ public struct JunkScanner {
         return JunkGroup(id: "trash", title: "Already in the Trash", symbol: "trash",
                          detail: "These files still take up space until you empty the Trash in Finder.",
                          items: bytes < Self.minimum ? [] : [JunkItem(path: "\(home)/.Trash", title: "Trash", bytes: bytes, safety: .review,
-                                                                    why: "Emptying it is permanent, so Tidemark leaves that to you in Finder.", runningApp: nil)])
+                                                                    why: "Emptying it is permanent, so Purify leaves that to you in Finder.", runningApp: nil)])
     }
 }

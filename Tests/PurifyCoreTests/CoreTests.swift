@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-@testable import TidemarkCore
+@testable import PurifyCore
 
 /// Every test works inside its own throwaway home folder. Nothing here can reach the real one.
 final class CoreTests: XCTestCase {
@@ -8,7 +8,7 @@ final class CoreTests: XCTestCase {
     let fm = FileManager.default
 
     override func setUpWithError() throws {
-        base = NSTemporaryDirectory() + "tidemark-test-" + UUID().uuidString
+        base = NSTemporaryDirectory() + "purify-test-" + UUID().uuidString
         home = base + "/Users/sample"
         try fm.createDirectory(atPath: home, withIntermediateDirectories: true)
         base = String(cString: realpath(base, nil)); home = base + "/Users/sample"
@@ -154,13 +154,13 @@ final class CoreTests: XCTestCase {
     }
     func testJunkTiers() throws {
         try make("Library/Caches/com.vendor.app/x"); try make("Library/Caches/com.open.app/x"); try make("Library/Caches/com.apple.Music/x")
-        try make("Library/Caches/CloudKit/x"); try make("Library/Caches/my-script/x"); try make(".cache/huggingface/x")
+        try make("Library/Caches/CloudKit/x"); try make("Library/Caches/my-script/x"); try make(".cache/uv/x")
         try make("Library/Application Support/com.gone.app/x"); try make("Library/Application Support/com.vendor.app/x")
         let groups = JunkScanner(home: home, index: DiskIndex.scan(home), running: RunningApps(ids: ["com.open.app": "Open"]), installedBundleIDs: ["com.vendor.app"]).scan()
         let byName = Dictionary(uniqueKeysWithValues: groups.flatMap(\.items).map { (($0.path as NSString).lastPathComponent, $0) })
-        XCTAssertEqual(Set(byName.keys), ["com.vendor.app", "com.open.app", "my-script", "huggingface", "com.gone.app"])
+        XCTAssertEqual(Set(byName.keys), ["com.vendor.app", "com.open.app", "my-script", "uv", "com.gone.app"])
         XCTAssertTrue(byName["com.vendor.app"]!.suggested); XCTAssertFalse(byName["com.open.app"]!.suggested)
-        XCTAssertEqual(byName["my-script"]!.safety, .review); XCTAssertEqual(byName["huggingface"]!.safety, .downloads)
+        XCTAssertEqual(byName["my-script"]!.safety, .review); XCTAssertEqual(byName["uv"]!.safety, .downloads)
         XCTAssertEqual(byName["com.gone.app"]!.safety, .review)
     }
     func testRelatedFilesDoNotCrossApps() throws {
@@ -233,5 +233,79 @@ final class CoreTests: XCTestCase {
             NSDictionary(dictionary: ["Label": n, "ProgramArguments": [prog], "RunAtLoad": true]).write(toFile: home + "/Library/LaunchAgents/\(n).plist", atomically: true)
         }
         XCTAssertEqual(Startup.scan(home: home, system: false).map { "\($0.label) \($0.broken)" }, ["bad true", "good false"])
+    }
+
+    // MARK: AI tools
+
+    private func age(_ p: String, days: Double) throws { try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-days * 86400)], ofItemAtPath: p) }
+
+    func testConversationsAreNamedDatedAndProtectedWhenRecent() throws {
+        let old = try make(".claude/projects/-x-site/aaaa.jsonl", 6_000_000), new = try make(".claude/projects/-x-site/bbbb.jsonl", 6_000_000, seed: 2)
+        let h = try XCTUnwrap(FileHandle(forWritingAtPath: old)); h.seekToEndOfFile(); h.write(Data("\n{\"type\":\"ai-title\",\"aiTitle\":\"Fix the page\"}\n".utf8)); try h.close()
+        try make(".claude/projects/-x-site/aaaa/tool-results/big", 3_000_000); try age(old, days: 40); try age(home + "/.claude/projects/-x-site/aaaa", days: 40)
+        let t = try XCTUnwrap(AITools(home: home, index: DiskIndex.scan(home)).scan().first { $0.name == "Claude Code" })
+        let a = try XCTUnwrap(t.items.first { $0.path == old })
+        XCTAssertEqual(a.title, "Fix the page"); XCTAssertNil(a.busy); XCTAssertEqual(a.safety, .review); XCTAssertEqual(a.also.count, 1); XCTAssertGreaterThan(a.total, 8_900_000)
+        XCTAssertNotNil(t.items.first { $0.path == new }?.busy)
+    }
+    func testToolSettingsAndWholeHistoriesCannotGo() throws {
+        for p in [".claude/projects/-x/s.jsonl", ".claude/skills/a", ".codex/sessions/s", ".gemini/antigravity/brain/b", ".claude/debug/d", ".ollama/models/blobs/b"] { try make(p) }
+        for p in [".claude/projects", ".claude/projects/-x", ".claude/skills", ".codex/sessions", ".gemini/antigravity", ".gemini/antigravity/brain", ".ollama/models"] { XCTAssertNotNil(Guard.refusal(for: home + "/" + p, home: home), p) }
+        for p in [".claude/debug", ".claude/projects/-x/s.jsonl", ".gemini/antigravity/brain/b"] { XCTAssertNil(Guard.refusal(for: home + "/" + p, home: home), p) }
+    }
+    func testOnlyOldClaudeVersionsAreOffered() throws {
+        let old = try make(".local/share/claude/versions/1.0"), now = try make(".local/share/claude/versions/2.0")
+        XCTAssertNotNil(Guard.refusal(for: old, home: home), "without the link there is no way to know which one is in use")
+        try fm.createDirectory(atPath: home + "/.local/bin", withIntermediateDirectories: true); try fm.createSymbolicLink(atPath: home + "/.local/bin/claude", withDestinationPath: now)
+        XCTAssertNil(Guard.refusal(for: old, home: home)); XCTAssertNotNil(Guard.refusal(for: now, home: home)); XCTAssertNotNil(Guard.refusal(for: home + "/.local/share/claude", home: home))
+        XCTAssertEqual(AITools(home: home, index: DiskIndex.scan(home)).scan().first?.items.filter { $0.kind == .version }.map(\.path), [old])
+    }
+    func testSharedModelLayersStay() throws {
+        for (b, n) in [("sha256-a", 4_000_000), ("sha256-b", 3_000_000), ("sha256-s", 2_000_000)] { try make(".ollama/models/blobs/" + b, n) }
+        for (n, own) in [("one", "a"), ("two", "b")] {
+            let p = home + "/.ollama/models/manifests/r/library/\(n)/latest"
+            try fm.createDirectory(atPath: (p as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try Data("{\"layers\":[{\"digest\":\"sha256:\(own)\"},{\"digest\":\"sha256:s\"}]}".utf8).write(to: URL(fileURLWithPath: p))
+        }
+        let items = try XCTUnwrap(AITools(home: home, index: DiskIndex.scan(home)).scan().first?.items)
+        XCTAssertEqual(items.count, 2); XCTAssertEqual(items.first { $0.title == "one:latest" }?.also.map { ($0.path as NSString).lastPathComponent }, ["sha256-a"])
+    }
+    func testAnOpenToolKeepsItsUpkeepFiles() throws {
+        let r = RunningApps(ids: [:], tools: ["Claude Code"])
+        XCTAssertEqual(r.using(home + "/.claude/shell-snapshots"), "Claude Code"); XCTAssertNil(r.using(home + "/.claude/projects/p/a.jsonl")); XCTAssertNil(r.using(home + "/.codex/cache"))
+    }
+
+    // MARK: downloads, growth, permissions
+
+    func testDownloadsKnowTheirSource() throws {
+        let p = try make("Downloads/a.zip")
+        let q = Array("0081;6b000000;Safari;".utf8), w = [UInt8](try PropertyListSerialization.data(fromPropertyList: ["https://www.example.com/a.zip"], format: .binary, options: 0))
+        setxattr(p, "com.apple.quarantine", q, q.count, 0, 0); setxattr(p, "com.apple.metadata:kMDItemWhereFroms", w, w.count, 0, 0)
+        try make("Downloads/folder/b", 2_000_000)
+        let d = Downloads.scan(home: home, index: DiskIndex.scan(home))
+        XCTAssertEqual(d.map(\.name), ["folder", "a.zip"]); XCTAssertEqual(d[1].from, "Safari"); XCTAssertEqual(d[1].site, "example.com"); XCTAssertEqual(d[0].from, "Other")
+    }
+    func testGrowthNamesTheFolderThatGrew() throws {
+        try make("a/b/c/one", 21_000_000); try make("a/other/two", 21_000_000, seed: 2)
+        let file = base + "/sizes.json"
+        XCTAssertNil(Growths.update(DiskIndex.scan(home), file: file))
+        try make("a/b/c/three", 120_000_000, seed: 3)
+        let g = try XCTUnwrap(Growths.update(DiskIndex.scan(home), file: file))
+        XCTAssertEqual(g.grew.map(\.path), [home + "/a/b/c"]); XCTAssertGreaterThan(g.grew[0].by, 119_000_000)
+    }
+    func testScanGivesEachFolderOnlyTheRoomItNeeds() throws {
+        for i in 0..<3000 { try fm.createDirectory(atPath: home + "/many/d\(i)/x", withIntermediateDirectories: true) }
+        let n = try XCTUnwrap(DiskIndex.scan(home).node(at: home + "/many"))
+        XCTAssertEqual(n.children.count, 3000); XCTAssertLessThan(n.children.map(\.children.capacity).max() ?? 0, 100)
+    }
+    func testFilesOutsideICloudAreNeverEvicted() throws {
+        let p = try make("Documents/a", 25_000_000)
+        XCTAssertTrue(CloudCopies.scan(home: home, index: DiskIndex.scan(home)).isEmpty); XCTAssertNotNil(CloudCopies.removeDownload(p)); XCTAssertTrue(fm.fileExists(atPath: p))
+    }
+    func testReadingsMakeSense() {
+        let m = Meter(); _ = m.read(); _ = m.busiest(); let v = m.read()
+        XCTAssertGreaterThan(v.memoryUsed, 0); XCTAssertLessThanOrEqual(v.memoryUsed, v.memoryTotal); XCTAssertGreaterThan(v.uptime, 0); XCTAssertFalse(m.busiest().isEmpty)
+        XCTAssertEqual(Processes.owner("/Applications/A.app/Contents/Frameworks/H.app/Contents/MacOS/H").name, "A")
+        XCTAssertEqual(Signer.of("/bin/ls"), "Apple")
     }
 }

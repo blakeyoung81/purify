@@ -1,6 +1,6 @@
 import QuickLookThumbnailing
 import SwiftUI
-import TidemarkCore
+import PurifyCore
 
 struct JunkView: View {
     @EnvironmentObject var m: Model
@@ -29,7 +29,9 @@ struct JunkView: View {
             if g.id == "trash" { Picture(name: "trash", size: 28) }
             else { Toggle("Remove \(i.title)", isOn: on).toggleStyle(.tick).labelsHidden().disabled(!ok); ItemPicture(path: i.path) }
             TwoLines(title: i.title, detail: m.blocker(i).map { "\($0) is open. Quit it first." } ?? i.why)
-            Spacer(minLength: 8); SafetyTag(safety: i.safety); RowBytes(value: i.bytes)
+            Spacer(minLength: 8)
+            if g.id == "trash" { Button("Open Trash") { NSWorkspace.shared.open(URL(fileURLWithPath: i.path)) }.buttonStyle(.quiet) } else { SafetyTag(safety: i.safety) }
+            RowBytes(value: i.bytes)
         }
     }
 }
@@ -65,7 +67,7 @@ struct BigFilesView: View {
             Image(nsImage: NSWorkspace.shared.icon(forFile: i.path)).resizable().frame(width: 30, height: 30)
             TwoLines(title: i.title, detail: shortPath((i.path as NSString).deletingLastPathComponent, home: m.home), full: i.path)
             Spacer(minLength: 8)
-            Text(f.modified, format: .dateTime.year().month().day()).font(.system(size: 12)).monospacedDigit().foregroundStyle(Color.quiet).fixedSize()
+            DateText(date: f.modified)
             RowBytes(value: i.bytes)
         }
     }
@@ -116,7 +118,7 @@ struct DuplicatesView: View {
             Toggle("Remove this copy of \(s.name)", isOn: on).toggleStyle(.tick).labelsHidden().disabled(!ok)
             TwoLines(title: shortPath(c.path, home: m.home), detail: note, color: i == 0 ? .deep : .quiet, full: c.path)
             Spacer(minLength: 8)
-            Text(c.modified, format: .dateTime.year().month().day()).font(.system(size: 12)).monospacedDigit().foregroundStyle(Color.quiet).fixedSize()
+            DateText(date: c.modified)
         }
     }
 }
@@ -299,7 +301,7 @@ struct StartupView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(s.title).font(.system(size: 13.5, weight: .medium)).foregroundStyle(Color.ink).lineLimit(1)
                         Text(s.why).font(.system(size: 12)).foregroundStyle(Color.quiet).lineLimit(2)
-                        Text(s.label).font(.system(size: 11)).foregroundStyle(Color.quiet.opacity(0.75)).lineLimit(1).truncationMode(.middle)
+                        Text(s.signer.map { "Signed by \($0). \(s.label)" } ?? s.label).font(.system(size: 11)).foregroundStyle(Color.quiet.opacity(0.75)).lineLimit(1).truncationMode(.middle)
                     }.help(s.program)
                     Spacer(minLength: 8)
                     Text(s.runsAtLogin ? "Starts by itself" : "Runs when needed").font(.system(size: 12)).foregroundStyle(Color.quiet).fixedSize()
@@ -314,9 +316,15 @@ struct HistoryView: View {
     @State private var deleting: Cleanup?
     var body: some View {
         VStack(spacing: 0) {
-            PageHeader(title: "Cleanup history", detail: "Removed items stay in the Trash, taking up space, until you delete them for good.")
-            if m.history.isEmpty { Empty(symbol: "clock.arrow.circlepath", title: "Nothing removed yet", detail: "After a cleanup you can put items back from here.") } else {
+            PageHeader(title: "Cleanup history", detail: (m.freedSoFar > 0 ? "\(size(m.freedSoFar)) freed so far. " : "") + "Removed items stay in the Trash, taking up space, until you delete them for good.")
+            if m.history.isEmpty && m.kept.isEmpty { Empty(symbol: "clock.arrow.circlepath", title: "Nothing removed yet", detail: "After a cleanup you can put items back from here.") } else {
                 Page {
+                    if !m.kept.isEmpty {
+                        GroupTitle(title: "Always left alone", detail: "Never suggested or removed. Right-click any item to add it here.") { EmptyView() }
+                        ForEach(m.kept.sorted(), id: \.self) { p in
+                            Row(path: p) { ItemPicture(path: p); TwoLines(title: (p as NSString).lastPathComponent, detail: shortPath((p as NSString).deletingLastPathComponent, home: m.home), full: p); Spacer(minLength: 8); Button("Allow again") { m.keep(p, false) }.buttonStyle(.quiet) }
+                        }
+                    }
                     ForEach(m.history) { c in
                         GroupTitle(title: c.date.formatted(.dateTime.year().month().day().hour().minute())) {
                             if c.receipts.contains(where: { $0.state == .inTrash }) {
@@ -333,8 +341,8 @@ struct HistoryView: View {
                 }
             }
         }
-        .confirmationDialog("Delete \(size(deleting?.bytesInTrash ?? 0)) for good?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } }, presenting: deleting) { c in
-            Button("Delete for good", role: .destructive) { m.deleteForGood(c) }
+        .burnable("history").confirmationDialog("Delete \(size(deleting?.bytesInTrash ?? 0)) for good?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } }, presenting: deleting) { c in
+            Button("Delete for good", role: .destructive) { Burner.shared.burn("history", tint: .history) { m.deleteForGood(c); return m.history.first { $0.id == c.id }?.receipts.contains { $0.state == .deleted } ?? false } }
         } message: { _ in Text("These items leave the Trash and can't be put back. Other things in your Trash are not touched.") }
     }
     func state(_ s: Receipt.State) -> String { switch s { case .inTrash: "In Trash"; case .putBack: "Put back"; case .deleted: "Deleted for good"; case .missing: "No longer in Trash" } }

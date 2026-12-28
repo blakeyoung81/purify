@@ -1,5 +1,5 @@
 import SwiftUI
-import TidemarkCore
+import PurifyCore
 
 struct Wave: Shape {
     var height: CGFloat = 5, waves: CGFloat = 1, shift: CGFloat = 0
@@ -20,14 +20,16 @@ struct Glass: View {
         GeometryReader { g in
             let h = g.size.height, used = CGFloat(space.used) / CGFloat(max(1, space.total)), water = min(h - 18, h * used)
             ZStack(alignment: .bottom) {
-                Color.soft
-                Wave(height: 5, waves: 1, shift: 2.4).fill(Color.deep.opacity(0.35)).frame(height: water + 5)
-                Wave(height: 5, waves: 1).fill(LinearGradient(colors: [Color.deep.opacity(0.85), Color.deep], startPoint: .top, endPoint: .bottom)).frame(height: water)
+                Color.white.opacity(0.1)
+                Wave(height: 5, waves: 1, shift: 2.4).fill(Color(0x7CF0EA).opacity(0.4)).frame(height: water + 5)
+                Wave(height: 5, waves: 1).fill(LinearGradient(colors: [Color(0x5FE3E0), Color(0x1C7FC4)], startPoint: .top, endPoint: .bottom)).frame(height: water)
                 if recover > 0 {
-                    Capsule().fill(Color.onDeep).frame(width: 22, height: 3).frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 12)
+                    Capsule().fill(.white.opacity(0.95)).shadow(color: .black.opacity(0.4), radius: 2).frame(width: 22, height: 3).frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 12)
                         .offset(y: -(water - max(24, h * CGFloat(recover) / CGFloat(max(1, space.total)))))
                 }
-            }.clipShape(RoundedRectangle(cornerRadius: 24))
+            }.clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .overlay(alignment: .leading) { Capsule().fill(.white.opacity(0.35)).frame(width: 6, height: h * 0.55).blur(radius: 1.5).padding(.leading, 13) }
+                .pane(28, film: 0.05).shadow(color: Color(0x2BC4C9).opacity(0.45), radius: 24, y: 8)
         }.accessibilityHidden(true)
     }
 }
@@ -45,20 +47,21 @@ struct OverviewView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 40) {
+            VStack(alignment: .leading, spacing: 18) {
                 HStack(alignment: .center, spacing: 36) {
                     Glass(space: m.space, recover: m.suggestedBytes).frame(width: 132, height: 212)
                     VStack(alignment: .leading, spacing: 0) {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(size(m.space.free)).font(.system(size: 52, weight: .bold)).tracking(-1.4).monospacedDigit().foregroundStyle(Color.ink)
+                            Text(size(m.space.free)).font(.system(size: 60, weight: .semibold)).tracking(-2).monospacedDigit().foregroundStyle(Color.ink)
                             Text("free").font(.system(size: 24, weight: .medium)).foregroundStyle(Color.quiet)
                         }
                         Text("of \(size(m.space.total))" + (m.space.free < m.space.total / 20 ? ". Your disk is nearly full." : "")).font(.system(size: 14)).foregroundStyle(Color.quiet).padding(.top, 2)
                         action.padding(.top, 24)
                     }
                     Spacer(minLength: 0)
-                }
-                if m.phase == .ready { breakdown; places; protection }
+                }.padding(.bottom, 10)
+                if m.phase == .ready { breakdown.padding(18).pane(); places; growth; protection.padding(18).frame(maxWidth: .infinity, alignment: .leading).pane() }
+                else if case .idle = m.phase { places }
             }.padding(.horizontal, Metric.gutter).padding(.top, Metric.top + 8).padding(.bottom, m.chosen.isEmpty ? 40 : 104)
         }
     }
@@ -119,25 +122,35 @@ struct OverviewView: View {
         }
     }
 
+    @ViewBuilder var growth: some View {
+        if let g = m.grew, !g.grew.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("What grew since \(g.since.formatted(.relative(presentation: .named)))").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.ink)
+                VStack(spacing: 0) {
+                    ForEach(g.grew.prefix(5)) { x in
+                        Row(path: x.path, tap: { m.showOnMap(x.path) }) {
+                            Picture(name: (x.path as NSString).lastPathComponent, size: 28); TwoLines(title: (x.path as NSString).lastPathComponent, detail: shortPath((x.path as NSString).deletingLastPathComponent, home: m.home), full: x.path)
+                            Spacer(minLength: 8); Text("+\(size(x.by))").font(.system(size: 13.5, weight: .medium)).monospacedDigit().foregroundStyle(Color.buoy)
+                        }
+                    }
+                }.padding(.horizontal, -Metric.row)
+            }.padding(18).pane()
+        }
+    }
+
     var places: some View {
-        VStack(spacing: 0) {
-            link(.junk, m.bytes(for: .junk).map { size($0) }, "Caches, build files, logs and installers")
-            link(.big, m.bytes(for: .big).map { size($0) }, "\(plural(m.big.count, "file")) over 100 MB")
-            link(.duplicates, m.duplicates.map { size($0.reduce(0) { $0 + $1.frees }) }, m.duplicates.map { "\(plural($0.count, "set")), counting only space you would get back" } ?? "Compares file contents")
-            link(.photos, m.allSets.map { size($0.reduce(0) { $0 + $1.extraBytes }) }, m.allSets.map { "\(plural($0.count, "set")) that look almost the same" } ?? "Bursts, retakes and edited copies")
-            link(.apps, m.apps.map { plural($0.count, "app") }, "With the files each one keeps")
-        }.padding(.horizontal, -Metric.row)
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 4), spacing: 14) {
+            card(.junk, m.bytes(for: .junk).map { size($0) }, "Caches, build files, logs and installers")
+            card(.ai, m.bytes(for: .ai).map { size($0) }, "Conversations, models and old versions")
+            card(.downloads, m.bytes(for: .downloads).map { size($0) }, m.phase == .ready ? plural(m.downloads.count, "item") : "By the app they came from")
+            card(.big, m.bytes(for: .big).map { size($0) }, m.phase == .ready ? "\(plural(m.big.count, "file")) over 100 MB" : "Your own files over 100 MB")
+            card(.duplicates, m.duplicates.map { size($0.reduce(0) { $0 + $1.frees }) }, m.duplicates.map { "\(plural($0.count, "set")) of exact copies" } ?? "Compares file contents")
+            card(.photos, m.allSets.map { size($0.reduce(0) { $0 + $1.extraBytes }) }, m.allSets.map { "\(plural($0.count, "set")) that look alike" } ?? "Bursts, retakes and edited copies")
+            card(.apps, m.apps.map { plural($0.count, "app") }, "With the files each one keeps")
+            card(.startup, m.phase == .ready ? plural(m.startup.count, "item") : nil, "Programs that run in the background")
+        }
     }
-    func link(_ s: Screen, _ value: String?, _ detail: String) -> some View {
-        Button { m.screen = s } label: {
-            Row {
-                Image(systemName: s.symbol).font(.system(size: 14, weight: .medium)).foregroundStyle(Color.deep).frame(width: 34, height: 34).background(Color.deep.opacity(0.1), in: RoundedRectangle(cornerRadius: 9))
-                TwoLines(title: s.rawValue, detail: detail); Spacer()
-                Text(value ?? "Not checked yet").font(.system(size: 13.5, weight: value == nil ? .regular : .medium)).monospacedDigit().foregroundStyle(value == nil ? Color.quiet : .ink)
-                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.quiet.opacity(0.6))
-            }
-        }.buttonStyle(.plain)
-    }
+    func card(_ s: Screen, _ value: String?, _ detail: String) -> some View { ScreenCard(screen: s, value: value ?? (m.phase == .ready ? "Not checked" : "Not scanned"), detail: detail) { m.screen = s } }
 
     @ViewBuilder var protection: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -155,8 +168,9 @@ struct OverviewView: View {
                 }
             }
             let notes = [m.space.reclaimable > 0 ? "macOS can clear another \(size(m.space.reclaimable)) by itself when it needs to." : nil,
+                         m.snapshots > 0 ? "Time Machine is keeping \(plural(m.snapshots, "snapshot")) on this disk, so deleted files can take up to a day to free their space." : nil,
                          (m.index?.unreadable.isEmpty ?? true) ? nil : "\(plural(m.index!.unreadable.count, "folder")) could not be read, so totals may be a little low."].compactMap { $0 }
-            if !notes.isEmpty { Text(notes.joined(separator: " ")).font(.system(size: 12)).foregroundStyle(Color.quiet).lineLimit(2) }
+            if !notes.isEmpty { Text(notes.joined(separator: " ")).font(.system(size: 12)).foregroundStyle(Color.quiet).lineLimit(4) }
         }
     }
 }

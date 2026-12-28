@@ -1,0 +1,67 @@
+import AppKit
+import SwiftUI
+import PurifyCore
+
+/// `Purify --snapshots DIR` runs the real app in a window off the edge of the screen, saves a PNG of every page, and quits.
+@MainActor enum Snapshots {
+    static func runIfAsked(_ m: Model) async {
+        guard let i = CommandLine.arguments.firstIndex(of: "--snapshots"), CommandLine.arguments.count > i + 1, let w = NSApp.windows.first(where: { $0.isVisible }) else { return }
+        let dir = CommandLine.arguments[i + 1]
+        NSApp.setActivationPolicy(.accessory); w.alphaValue = 0   // drawn, but never shown
+        w.setFrame(NSRect(x: -4000, y: 0, width: 1180, height: 780), display: true)
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        func shot(_ name: String) async {
+            try? await Task.sleep(for: .milliseconds(700))
+            guard let v = (w.attachedSheet ?? w).contentView?.superview, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
+            v.cacheDisplay(in: v.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/\(name).png"))
+        }
+        await shot("00-start")
+        let panel = NSWindow(contentRect: NSRect(x: -4000, y: 0, width: 290, height: 420), styleMask: .borderless, backing: .buffered, defer: false)
+        panel.contentView = NSHostingView(rootView: MenuPanel().environmentObject(m)); panel.alphaValue = 0; panel.orderFront(nil); try? await Task.sleep(for: .seconds(3))
+        if let v = panel.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: rep); try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/menu.png")) }
+        panel.close()
+        await m.scan()
+        // Reading file contents and photos is only done for a sample home, to keep a run on a real Mac short.
+        if m.isSample { await m.smartScan(); m.clearPicks() } else { m.smartRan = true }
+        m.openApp = m.apps?.first?.id
+        try? await Task.sleep(for: .seconds(6))   // time for the emoji
+        do {
+            for (n, s) in Screen.allCases.enumerated() { m.screen = s; if s == .speed { try? await Task.sleep(for: .seconds(2)) }; await shot("\(n + 1)-\(s.rawValue.replacingOccurrences(of: " ", with: "-"))") }
+        }
+        // Further into the map, where app folders and unknown names are.
+        m.screen = .map
+        if let l = m.index?.root.children.first(where: { $0.name == "Library" }), let s = l.children.first(where: { $0.name == "Application Support" }) {
+            m.trail = [l, s]; await shot("map-inside"); try? await Task.sleep(for: .seconds(m.isSample ? 1 : 25)); await shot("map-inside"); m.trail = []
+        }
+        if m.isSample {   // the full removal flow, on sample files only
+            for i in m.safeItems { m.set(i, true) }; m.screen = .smart; await shot("smart-ready"); m.clearPicks()
+            m.selectExtras(.newest); m.selectSimilar(.best)
+            print("auto-selected:", m.chosen.map { ($0.path as NSString).lastPathComponent }.sorted())
+            m.screen = .duplicates; await shot("extras-duplicates"); m.screen = .photos; await shot("extras-photos"); m.clearPicks()
+            for i in m.oldTalks(30) { m.set(i, true) }; m.screen = .ai; await shot("ai-old-selected"); m.clearPicks()
+            if let d = m.downloads.first { m.keep(d.path, true); m.set(m.item(d), true); print("kept item allowed:", m.allowed(d.path)); m.screen = .history; await shot("kept"); m.keep(d.path, false) }
+            m.pickSuggested(); m.screen = .junk; await shot("tray")
+            m.reviewing = true; await shot("review")
+            if let v = w.contentView, let f = Burner.shared.frames["review"], let card = Burner.picture(of: v, f), let k = Kiln.shared {
+                let fire = Burner.Fire(picture: card, frame: f, origin: CGPoint(x: f.maxX - 80, y: f.maxY - 30), tint: .junk)
+                m.moveChosenToTrash(); await shot("review-done")
+                let under = Burner.picture(of: v, v.bounds)
+                for p in [4, 12, 25, 45, 65, 80] {
+                    guard let half = k.still(fire, progress: Double(p) / 100, size: v.bounds.size) else { continue }
+                    let both = NSImage(size: v.bounds.size, flipped: false) { r in if let under { NSImage(cgImage: under, size: r.size).draw(in: r) }; NSImage(cgImage: half, size: r.size).draw(in: r); return true }
+                    if let t = both.tiffRepresentation { try? NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/burn-\(p).png")) }
+                }
+                w.makeKeyAndOrderFront(nil)
+                Burner.shared.burn("review", tint: .junk) { true }
+                let lit = Burner.shared.fire != nil
+                try? await Task.sleep(for: .seconds(Burner.length + 0.4))
+                print("reduce motion: \(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion), live burn: \(lit), frames: \(Burner.shared.drawn), out: \(Burner.shared.fire == nil)")
+            } else { print("no burn"); m.moveChosenToTrash() }
+            m.reviewing = false; m.screen = .history; await shot("history")
+            if let c = m.history.first { m.putBack(c) }
+            print("put back:", m.history.first?.receipts.allSatisfy { $0.state == .putBack } ?? false, "notice:", m.notice ?? "none")
+        }
+        exit(0)
+    }
+}

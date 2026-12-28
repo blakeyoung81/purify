@@ -1,25 +1,32 @@
 import AppKit
 import SwiftUI
-import TidemarkCore
+import PurifyCore
 
 enum Screen: String, CaseIterable, Identifiable {
-    case overview = "Overview", smart = "Smart Scan", junk = "Caches and junk", big = "Big files", duplicates = "Duplicates", photos = "Photos and videos"
-    case map = "Disk map", apps = "Apps", startup = "Startup items", history = "Cleanup history"
+    case overview = "Overview", smart = "Smart Scan", junk = "Caches and junk", ai = "AI tools", downloads = "Downloads", big = "Big files", duplicates = "Duplicates", photos = "Photos and videos", cloud = "iCloud copies"
+    case map = "Disk map", apps = "Apps", startup = "Startup items", speed = "Speed", permissions = "Permissions", history = "Cleanup history"
     var id: String { rawValue }
     var symbol: String {
         switch self {
         case .overview: "water.waves"
         case .smart: "wand.and.stars"
         case .junk: "sparkles"
+        case .ai: "bubble.left.and.text.bubble.right.fill"
+        case .downloads: "arrow.down.circle.fill"
         case .big: "doc.fill"
         case .duplicates: "square.on.square"
         case .photos: "photo.on.rectangle.angled"
+        case .cloud: "icloud.fill"
         case .map: "square.grid.3x3.square"
         case .apps: "app.badge.checkmark"
         case .startup: "power"
+        case .speed: "gauge.with.dots.needle.67percent"
+        case .permissions: "hand.raised.fill"
         case .history: "clock.arrow.circlepath"
         }
     }
+    /// Pages that work without a disk scan.
+    var needsScan: Bool { ![.overview, .smart, .history, .speed, .permissions].contains(self) }
 }
 
 enum Phase: Equatable { case idle, working(String), ready }
@@ -47,27 +54,41 @@ enum Phase: Equatable { case idle, working(String), ready }
     /// The folders opened on the disk map.
     @Published var trail: [DirNode] = []
     @Published var openApp: String?
+    @Published var ai: [AITool] = []
+    @Published var downloads: [Download] = []
+    @Published var cloud: [CloudCopy] = []
+    @Published var cloudUnsure: (count: Int, bytes: Int64) = (0, 0)
+    @Published var cloudBusy = false
+    @Published var permissions: [Permission]?
+    @Published var permissionsRead = false
+    @Published var grew: (since: Date, grew: [Growth])?
+    @Published var snapshots = 0
+    @Published private(set) var kept: Set<String> = []
     private var anchor: String?
     private var watchers: [NSObjectProtocol] = []
     @Published var scannedAt: Date?
     @Published private(set) var picks: [String: Pick] = [:]
     @Published var history: [Cleanup] = []
-    @Published var reviewing = false
+    @Published var reviewing = false { didSet { if !reviewing { lastResult = nil } } }
     @Published var lastResult: (done: Cleanup, refused: [Refusal])?
     @Published var notice: String?
 
     let home: String
     let appFolders: [String]
     let isSample: Bool
+    private let support: String
     private let remover: Remover
     private var cancel = CancelFlag()
 
     init() {
-        let sample = ProcessInfo.processInfo.environment["TIDEMARK_HOME"]
+        let sample = ProcessInfo.processInfo.environment["PURIFY_HOME"]
         isSample = sample != nil
         home = sample ?? NSHomeDirectory()
         appFolders = sample.map { [$0 + "/Applications"] } ?? ["/Applications", NSHomeDirectory() + "/Applications"]
-        let support = sample.map { $0 + "/.tidemark" } ?? NSHomeDirectory() + "/Library/Application Support/Tidemark"
+        support = sample.map { $0 + "/.purify" } ?? NSHomeDirectory() + "/Library/Application Support/Purify"
+        // The app was called Tidemark until version 3. Its history comes along, so earlier cleanups can still be put back.
+        let old = NSHomeDirectory() + "/Library/Application Support/Tidemark"
+        if sample == nil, !FileManager.default.fileExists(atPath: support), FileManager.default.fileExists(atPath: old) { try? FileManager.default.moveItem(atPath: old, toPath: support) }
         // With a sample home, its own Trash is used, so practice runs never reach the real one.
         let sampleTrash: Remover.Trash? = sample.map { s in { url in
             let dir = s + "/.Trash"
@@ -77,6 +98,9 @@ enum Phase: Equatable { case idle, working(String), ready }
         } }
         remover = Remover(home: home, historyFile: URL(fileURLWithPath: support + "/history.json"), trash: sampleTrash)
         history = remover.history
+        if let d = FileManager.default.contents(atPath: support + "/kept.json"), let k = try? JSONDecoder().decode(Set<String>.self, from: d) { kept = k }
+        // The free space shown in the menu bar.
+        Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in Task { @MainActor in if let m = self { let now = DiskSpace.now(m.home); if size(now.free) != size(m.space.free) { m.space = now } } } }
         // Opening or quitting an app changes what is safe to clear, so keep up with it.
         for n in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
             watchers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in self?.running = .current() } })
@@ -90,7 +114,7 @@ enum Phase: Equatable { case idle, working(String), ready }
         let flag = CancelFlag(); cancel = flag
         phase = .working("Reading your disk"); progress = ScanProgress()
         picks = [:]; duplicates = nil; photos = nil; videos = nil; libraryPhotos = nil; apps = nil; smartRan = false; anchor = nil; trail = []; duplicateProgress = nil; photoProgress = nil
-        let home = home, folders = appFolders, sample = isSample
+        let home = home, folders = appFolders, sample = isSample, sizes = support + "/sizes.json"
         let index = await Task.detached(priority: .userInitiated) {
             DiskIndex.scan(home, cancel: flag) { p in Task { @MainActor in if !flag.isCancelled { self.progress = p } } }
         }.value
@@ -103,8 +127,12 @@ enum Phase: Equatable { case idle, working(String), ready }
             return (JunkScanner(home: home, index: index, running: running, installedBundleIDs: ids).scan(),
                     BigFiles.find(index, home: home), Startup.scan(home: home, system: !sample, apps: bundles), Health.scan())
         }.value
+        let more = await Task.detached(priority: .userInitiated) {
+            (AITools(home: home, index: index).scan(), Downloads.scan(home: home, index: index), CloudCopies.scan(home: home, index: index), Growths.update(index, file: sizes), sample ? 0 : LocalSnapshots.timeMachine())
+        }.value
         guard !flag.isCancelled else { return }
-        self.index = index; (junk, big, startup, health) = r
+        self.index = index; (junk, big, startup, health) = r; (ai, downloads, cloud, grew, snapshots) = more
+        cloudUnsure = CloudCopies.unconfirmed(home: home, index: index, known: cloud)
         space = DiskSpace.now(home); scannedAt = Date(); phase = .ready
         let found = await Task.detached { Apps.scan(folders: folders, home: home, index: index, running: running) }.value
         if !flag.isCancelled { apps = found }
@@ -136,7 +164,7 @@ enum Phase: Equatable { case idle, working(String), ready }
     }
     func findLibraryPhotos() async {
         guard photoProgress == nil else { return }
-        guard await PhotosLibrary.requestAccess() else { notice = "Tidemark can't see your Photos library. You can allow it in System Settings, under Privacy & Security, Photos."; return }
+        guard await PhotosLibrary.requestAccess() else { notice = "Purify can't see your Photos library. You can allow it in System Settings, under Privacy & Security, Photos."; return }
         photoProgress = 0
         let flag = cancel
         let d = await Task.detached(priority: .utility) {
@@ -144,6 +172,40 @@ enum Phase: Equatable { case idle, working(String), ready }
         }.value
         photoProgress = nil
         if !flag.isCancelled { libraryPhotos = d }
+    }
+
+    func readPermissions() async {
+        let home = home, folders = appFolders, sample = isSample
+        permissions = await Task.detached { let b = Apps.bundles(in: folders); await Pictures.shared.setApps(b); return Permissions.scan(home: home, system: !sample, apps: b) }.value
+        permissionsRead = true
+    }
+    /// Drops the copies on this Mac. The files stay in iCloud, so this is not a removal and needs no Trash.
+    func removeDownloads(_ paths: Set<String>) async {
+        cloudBusy = true; defer { cloudBusy = false }
+        let r = await Task.detached { Dictionary(uniqueKeysWithValues: paths.map { ($0, CloudCopies.removeDownload($0)) }) }.value
+        let failed = r.compactMap { k, v in v.map { (k, $0) } }
+        cloud.removeAll { c in r[c.path] != nil && !failed.contains { $0.0 == c.path } }
+        if let f = failed.first { notice = "\(plural(failed.count, "file")) stayed on this Mac. \((f.0 as NSString).lastPathComponent): \(f.1)" }
+        space = DiskSpace.now(home)
+    }
+
+    // MARK: things to leave alone
+
+    func isKept(_ path: String) -> Bool { kept.contains { path == $0 || path.hasPrefix($0 + "/") } }
+    func keep(_ path: String, _ on: Bool) {
+        if on { kept.insert(path); for p in Array(picks.keys) where p == path || p.hasPrefix(path + "/") || path.hasPrefix(p + "/") { picks[p] = nil } } else { kept.remove(path) }
+        try? FileManager.default.createDirectory(atPath: support, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(kept).write(to: URL(fileURLWithPath: support + "/kept.json"), options: .atomic)
+    }
+    private func keptReason(_ path: String) -> String? {
+        isKept(path) ? "You asked Purify to leave this alone." : kept.contains { $0.hasPrefix(path + "/") } ? "Something inside is on your list to leave alone." : nil
+    }
+    /// Opens the disk map at a folder.
+    func showOnMap(_ path: String) {
+        guard let index, path.hasPrefix(home + "/") else { return }
+        var at = home; trail = []
+        for part in path.dropFirst(home.count + 1).split(separator: "/") { at += "/" + part; if let n = index.node(at: at) { trail.append(n) } }
+        screen = .map
     }
 
     // MARK: choosing
@@ -154,6 +216,8 @@ enum Phase: Equatable { case idle, working(String), ready }
         var safety: Safety?
         /// More folders of the same kind in the same app, ticked together.
         var also: [AppPart] = []
+        /// Why it can't be chosen now, when that is about the item and not its path.
+        var busy: String?
         var total: Int64 { bytes + also.reduce(0) { $0 + $1.bytes } }
     }
     /// The chosen path that includes this one: itself, or a folder around it.
@@ -178,8 +242,8 @@ enum Phase: Equatable { case idle, working(String), ready }
     func tap(_ i: Item, among list: [Item], can: (Item) -> Bool = { _ in true }) {
         if NSEvent.modifierFlags.contains(.shift), let a = anchor, a != i.path, let from = list.firstIndex(where: { $0.path == a }), let to = list.firstIndex(where: { $0.path == i.path }) {
             let on = isPicked(a)
-            for x in list[min(from, to)...max(from, to)] where isPicked(x.path) != on && (!on || (can(x) && allowed(x.path))) { set(x, on) }
-        } else if isPicked(i.path) || (can(i) && allowed(i.path)) { set(i, !isPicked(i.path)) }
+            for x in list[min(from, to)...max(from, to)] where isPicked(x.path) != on && (!on || (can(x) && x.busy == nil && allowed(x.path))) { set(x, on) }
+        } else if isPicked(i.path) || (can(i) && i.busy == nil && allowed(i.path)) { set(i, !isPicked(i.path)) }
         anchor = i.path
     }
     func binding(_ i: Item, among list: [Item], can: @escaping (Item) -> Bool = { _ in true }) -> Binding<Bool> {
@@ -187,7 +251,7 @@ enum Phase: Equatable { case idle, working(String), ready }
     }
     func allowed(_ path: String) -> Bool { refusal(path) == nil }
     /// Why something can't be chosen right now, in plain words.
-    func refusal(_ path: String) -> String? { Guard.refusal(for: path, home: home) ?? running.using(path).map { "\($0) is open. Quit it first." } }
+    func refusal(_ path: String) -> String? { keptReason(path) ?? Guard.refusal(for: path, home: home) ?? running.using(path).map { "\($0) is open. Quit it first." } }
     func clearPicks() { picks = [:] }
 
     /// Ticks the extras of every set by one rule. The rule leaves one copy in each.
@@ -228,14 +292,24 @@ enum Phase: Equatable { case idle, working(String), ready }
         }
         return out.sorted { ($0.safety ?? .review, -$0.total) < ($1.safety ?? .review, -$1.total) }
     }
+    func item(_ i: AIItem, of t: AITool) -> Item {
+        Item(path: i.path, title: i.kind == .conversation ? i.title : "\(t.name): \(i.kind == .model ? i.title : i.title.prefix(1).lowercased() + i.title.dropFirst())", detail: i.why, bytes: i.bytes, source: Screen.ai.rawValue, safety: i.safety, also: i.also, busy: i.busy)
+    }
+    func item(_ d: Download) -> Item { Item(path: d.path, title: d.name, detail: "", bytes: d.bytes, source: Screen.downloads.rawValue, safety: .review) }
+    func oldTalks(_ days: Double) -> [Item] {
+        let limit = Date().addingTimeInterval(-days * 86400)
+        return ai.flatMap { t in t.items.filter { $0.kind == .conversation && $0.busy == nil && ($0.modified ?? .distantFuture) < limit }.map { item($0, of: t) } }
+    }
+    func oldDownloads(_ days: Double) -> [Item] { let limit = Date().addingTimeInterval(-days * 86400); return downloads.filter { $0.added < limit }.map { item($0) } }
     private func recreated(_ s: Safety) -> [(item: Item, app: String?, blocker: String?)] {
         let j = junk.flatMap(\.items).filter { $0.safety == s }
         let seen = Set(j.map(\.path))
         let parts = (apps ?? []).flatMap { a in items(a.cleanable.filter { $0.safety == s && !seen.contains($0.path) }, of: a).filter { $0.total >= 1_000_000 }.map { ($0, Optional(a.path), isOpen(a) ? a.name : nil) } }
-        return (j.map { (item($0), nil, blocker($0)) } + parts).sorted { $0.0.total > $1.0.total }
+        let tools = ai.flatMap { t in t.items.filter { $0.safety == s && $0.total >= 1_000_000 }.map { (item($0, of: t), String?.none, running.using($0.path)) } }
+        return (j.map { (item($0), nil, blocker($0)) } + parts + tools).sorted { $0.0.total > $1.0.total }
     }
-    var safeItems: [Item] { recreated(.rebuilds).filter { $0.blocker == nil && Guard.refusal(for: $0.item.path, home: home) == nil }.map(\.item) }
-    var comesBack: [Item] { recreated(.downloads).filter { $0.blocker == nil && Guard.refusal(for: $0.item.path, home: home) == nil }.map(\.item) }
+    var safeItems: [Item] { recreated(.rebuilds).filter { $0.blocker == nil && allowed($0.item.path) }.map(\.item) }
+    var comesBack: [Item] { recreated(.downloads).filter { $0.blocker == nil && allowed($0.item.path) }.map(\.item) }
     var waitingOnApps: [(name: String, path: String?, bytes: Int64)] {
         var by: [String: (String?, Int64)] = [:]
         for r in recreated(.rebuilds) { if let b = r.blocker { by[b] = (by[b]?.0 ?? r.app, (by[b]?.1 ?? 0) + r.item.total) } }
@@ -243,7 +317,7 @@ enum Phase: Equatable { case idle, working(String), ready }
     }
     var untouched: [Item] {
         let year = Date().addingTimeInterval(-365 * 86400), installers = Set(junk.first { $0.id == "installers" }?.items.map(\.path) ?? [])
-        return big.filter { $0.modified < year && !installers.contains($0.path) }.prefix(12).map { item($0) }
+        return big.filter { $0.modified < year && !installers.contains($0.path) && !isKept($0.path) }.prefix(12).map { item($0) }
     }
     func item(_ f: FileRecord) -> Item { Item(path: f.path, title: f.name, detail: "\(shortPath(f.dir.path, home: home)), last changed \(f.modified.formatted(.dateTime.year().month()))", bytes: f.bytes, source: Screen.big.rawValue) }
     var unusedApps: [AppInfo] { (apps ?? []).filter { a in a.lastUsed.map { $0 < Date().addingTimeInterval(-182 * 86400) } ?? false }.prefix(8).map { $0 } }
@@ -256,7 +330,7 @@ enum Phase: Equatable { case idle, working(String), ready }
     var chosen: [Pick] { Pick.withoutOverlap(Array(picks.values)).sorted { $0.bytes > $1.bytes } }
     var chosenBytes: Int64 { chosen.reduce(0) { $0 + $1.bytes } }
 
-    var suggested: [JunkItem] { junk.flatMap(\.items).filter { $0.safety == .rebuilds && blocker($0) == nil } }
+    var suggested: [JunkItem] { junk.flatMap(\.items).filter { $0.safety == .rebuilds && blocker($0) == nil && allowed($0.path) } }
     var suggestedBytes: Int64 { suggested.reduce(0) { $0 + $1.bytes } }
     func pickSuggested() { for i in suggested { set(i.path, true, title: i.title, bytes: i.bytes, source: Screen.junk.rawValue) } }
 
@@ -272,11 +346,12 @@ enum Phase: Equatable { case idle, working(String), ready }
 
     func moveChosenToTrash() {
         do {
-            let running = RunningApps.current(), covered = Set(chosen.map(\.path))
+            let running = RunningApps.current(), kept = kept, covered = Set(chosen.map(\.path))
             func goes(_ path: String) -> Bool { covered.contains(path) || covered.contains { path.hasPrefix($0 + "/") } }
             var setOf: [String: DuplicateSet] = [:]
             for s in duplicates ?? [] { for c in s.copies { setOf[c.path] = s } }
             remover.hold = { p in
+                if kept.contains(where: { p.path == $0 || p.path.hasPrefix($0 + "/") || $0.hasPrefix(p.path + "/") }) { return "You asked Purify to leave this alone." }
                 if let app = running.using(p.path) { return "\(app) is open. Quit it first." }
                 if let s = setOf[p.path],
                    !s.copies.contains(where: { !goes($0.path) && Fingerprint($0.path)?.size == s.length }) { return "The copy you meant to keep is gone or changed, so this one stays." }
@@ -286,7 +361,7 @@ enum Phase: Equatable { case idle, working(String), ready }
             lastResult = r
             let gone = Set(r.done.receipts.map(\.original))
             forget(gone)
-        } catch { notice = "Nothing was moved. Tidemark could not save its record of the cleanup first, which usually means the disk is completely full. Empty the Trash in Finder, then try again." }
+        } catch { notice = "Nothing was moved. Purify could not save its record of the cleanup first, which usually means the disk is completely full. Empty the Trash in Finder, then try again." }
         refresh()
     }
     func putBack(_ c: Cleanup) { report(remover.putBack(c.id), "put back") }
@@ -302,7 +377,8 @@ enum Phase: Equatable { case idle, working(String), ready }
         picks = picks.filter { p in !gone.contains(p.key) && !gone.contains { p.key.hasPrefix($0 + "/") } }
         func left(_ p: String) -> Bool { !gone.contains(p) && !gone.contains { p.hasPrefix($0 + "/") } }
         junk = junk.map { JunkGroup(id: $0.id, title: $0.title, symbol: $0.symbol, detail: $0.detail, items: $0.items.filter { left($0.path) }) }.filter { !$0.items.isEmpty }
-        big = big.filter { left($0.path) }
+        big = big.filter { left($0.path) }; downloads = downloads.filter { left($0.path) }; cloud = cloud.filter { left($0.path) }
+        ai = ai.map { t in let i = t.items.filter { left($0.path) }; return AITool(name: t.name, items: i, bytes: t.bytes - t.items.filter { !left($0.path) }.reduce(0) { $0 + $1.total }, small: t.small) }
         duplicates = duplicates?.compactMap { s in
             let c = s.copies.filter { left($0.path) }
             return c.count > 1 ? DuplicateSet(id: s.id, name: s.name, length: s.length, copies: c, keepReason: s.keepReason) : nil
@@ -317,9 +393,14 @@ enum Phase: Equatable { case idle, working(String), ready }
         }
     }
 
+    /// Space that is really back: items deleted for good, here or by emptying the Trash.
+    var freedSoFar: Int64 { history.flatMap(\.receipts).filter { $0.state == .deleted || $0.state == .missing }.reduce(0) { $0 + $1.bytes } }
     func bytes(for s: Screen) -> Int64? {
         switch s {
         case .junk: junk.isEmpty ? nil : junk.reduce(0) { $0 + $1.bytes }
+        case .ai: ai.isEmpty ? nil : ai.reduce(0) { $0 + $1.bytes }
+        case .downloads: downloads.isEmpty ? nil : downloads.reduce(0) { $0 + $1.bytes }
+        case .cloud: cloud.isEmpty ? nil : cloud.reduce(0) { $0 + $1.bytes }
         case .big: big.isEmpty ? nil : big.reduce(0) { $0 + $1.bytes }
         case .duplicates: duplicates?.reduce(0) { $0 + $1.frees }
         case .photos: allSets?.reduce(0) { $0 + $1.extraBytes }

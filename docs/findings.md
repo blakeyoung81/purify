@@ -1,6 +1,6 @@
-# How Cleaner One works, and what Tidemark does differently
+# How Cleaner One works, and what Purify does differently
 
-Looked at in December 2026: Cleaner One 6.5.3 as installed from the Mac App Store, and its screens. Nothing was removed. Tidemark is not connected to Trend Micro, and uses none of its code or artwork.
+Looked at in December 2026: Cleaner One 6.5.3 as installed from the Mac App Store, and its screens. Nothing was removed. Purify (called Tidemark at the time) is not connected to Trend Micro, and uses none of its code or artwork.
 
 ## Method
 
@@ -27,9 +27,9 @@ The skill is [gryszzz/reverse-engineer-everything](https://github.com/gryszzz/re
 - The exact rules, since the rule files were left closed.
 - Whether it allows for files that share storage on APFS.
 
-## What changed in Tidemark
+## What changed in Purify
 
-| Cleaner One | Tidemark |
+| Cleaner One | Purify |
 | --- | --- |
 | Caches ticked from the start | Nothing ticked until you ask |
 | One "junk" label | Rebuilds itself, Downloads again, or Check first, with the consequence |
@@ -42,7 +42,7 @@ The skill is [gryszzz/reverse-engineer-everything](https://github.com/gryszzz/re
 
 ## Speed
 
-On one Mac with about 6.8 million files in the home folder, a scan took 25 to 30 seconds once macOS had the folder list in memory, and 234 seconds the first time. Much of what looks like duplicate space there would not come back, or sat inside code projects, which is why Tidemark counts and labels it separately.
+On one Mac with about 6.8 million files in the home folder, a scan took 25 to 30 seconds once macOS had the folder list in memory, and 234 seconds the first time. Much of what looks like duplicate space there would not come back, or sat inside code projects, which is why Purify counts and labels it separately.
 
 ## Not tested
 

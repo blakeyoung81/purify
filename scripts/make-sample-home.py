@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Builds a small pretend home folder for trying Tidemark safely. Usage: make-sample-home.py NEW_FOLDER"""
-import os, pathlib, plistlib, random, shutil, subprocess, sys
+"""Builds a small pretend home folder for trying Purify safely. Usage: make-sample-home.py NEW_FOLDER"""
+import json, os, pathlib, plistlib, random, shutil, sqlite3, subprocess, sys, time
 h = pathlib.Path(sys.argv[1]).resolve()
 if h.exists(): sys.exit("Choose a folder that does not exist yet.")
 r = random.Random(4)
@@ -29,5 +29,31 @@ subprocess.run(["sips", "-Z", "1600", pics / "IMG_0101.jpg", "--out", pics / "IM
 if shutil.which("ffmpeg"):   # two copies of one video at different sizes, and one of the same length that is different
     for name, src, size in [("Parade", "testsrc2", "1280x720"), ("Parade small", "testsrc2", "640x360"), ("Fireworks", "mandelbrot", "1280x720")]:
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"{src}=size=1280x720:rate=24", "-t", "8", "-s", size, "-b:v", "3M", "-pix_fmt", "yuv420p", h / f"Movies/{name}.mp4"], check=True)
+# AI tools: past conversations with names, an old version, and two local models that share one layer
+def talk(project, name, mb, days, extra=0):
+    i = "%08x-0000-4000-8000-000000000000" % r.getrandbits(32); d = h / ".claude/projects" / (str(h).replace("/", "-").replace(".", "-") + "-" + project)
+    d.mkdir(parents=True, exist_ok=True); p = d / f"{i}.jsonl"
+    p.write_bytes(b'{"type":"user"}\n' + r.randbytes(int(mb * 1e6)).replace(b"\n", b" ") + b"\n" + json.dumps({"type": "ai-title", "aiTitle": name}).encode() + b"\n")
+    if extra: f(f".claude/projects/{d.name}/{i}/tool-results/out.txt", extra); os.utime(d / i, (time.time() - days * 86400,) * 2)
+    os.utime(p, (time.time() - days * 86400,) * 2)
+talk("garden-planner", "Plan the spring garden layout", 38, 95, 6); talk("garden-planner", "Watering reminders", 12, 41); talk("recipe-site", "Fix the shopping list page", 21, 12)
+talk("recipe-site", "Untangle the photo uploader", 9, 0); talk("recipe-site", "Small question", 0.4, 50)
+f(".claude/debug/log.txt", 3); f(".claude/shell-snapshots/a.sh", 2); f(".claude/file-history/x", 4); (h / ".claude/settings.json").write_text("{}")
+f(".local/share/claude/versions/2.0.1", 18); f(".local/share/claude/versions/2.1.0", 19); (h / ".local/bin").mkdir(parents=True); (h / ".local/bin/claude").symlink_to(h / ".local/share/claude/versions/2.1.0")
+for n, layers in [("llama-small", [("aaa", 26), ("shared", 5)]), ("writer", [("bbb", 15), ("shared", 5)])]:
+    for d, mb in layers:
+        if not (h / f".ollama/models/blobs/sha256-{d}").exists(): f(f".ollama/models/blobs/sha256-{d}", mb)
+    m = h / f".ollama/models/manifests/registry.ollama.ai/library/{n}/latest"; m.parent.mkdir(parents=True); m.write_text(json.dumps({"layers": [{"digest": f"sha256:{d}"} for d, _ in layers]}))
+# Downloads, marked the way macOS marks them
+for name, mb, app, site in [("Garden photos.zip", 14, "Safari", "https://photos.example.com/a.zip"), ("Lease agreement.pdf", 2, "Chrome", "https://www.example.org/lease"), ("Voice memo.m4a", 4, "sharingd", None)]:
+    p = f("Downloads/" + name, mb); subprocess.run(["xattr", "-w", "com.apple.quarantine", f"0081;6b000000;{app};", p], check=True)
+    if site: subprocess.run(["xattr", "-wx", "com.apple.metadata:kMDItemWhereFroms", plistlib.dumps([site], fmt=plistlib.FMT_BINARY).hex(), p], check=True)
+b = h / "Library/Application Support/MobileSync/Backup/00008-SAMPLE"; b.mkdir(parents=True); (b / "data").write_bytes(r.randbytes(11_000_000))
+import datetime
+(b / "Info.plist").write_bytes(plistlib.dumps({"Device Name": "Sam's iPhone", "Product Name": "iPhone 15", "Last Backup Date": datetime.datetime(2026, 3, 2)}))
+t = h / "Library/Application Support/com.apple.TCC"; t.mkdir(parents=True); c = sqlite3.connect(t / "TCC.db")
+c.execute("CREATE TABLE access (service TEXT, client TEXT, client_type INTEGER, auth_value INTEGER, last_modified INTEGER)")
+c.executemany("INSERT INTO access VALUES (?,?,?,?,1770000000)", [("kTCCService" + s, a, 0, v) for s, a, v in [("Camera", "com.sample.sketchpad", 2), ("Camera", "com.sample.denied", 0), ("Microphone", "com.oldvendor.gone", 2), ("ScreenCapture", "com.sample.sketchpad", 2), ("SystemPolicyAllFiles", "com.oldvendor.gone", 2)]]); c.commit(); c.close()
+(h / ".purify").mkdir(); (h / ".purify/sizes.json").write_text(json.dumps({"date": time.time() - 978307200 - 86400 * 3, "sizes": {str(h): 100e6, str(h / "Movies"): 1e6}}))
 os.utime(h / "Movies/Beach trip.mov", (1.6e9, 1.6e9))
 print(h)

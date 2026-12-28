@@ -99,8 +99,9 @@ public final class DiskIndex {
                     Unmanaged<Visitor>.fromOpaque(ctx!).takeUnretainedValue().visit(entry!.pointee)
                 }, Unmanaged.passUnretained(visitor).toOpaque())
                 if rc != 0 { node.unreadable = true; denied.append(path) }
-                node.children = visitor.dirs
-                node.files = visitor.files
+                // Exact copies. Handing over the visitor's own arrays would give every folder a buffer as big as the largest one seen.
+                if !visitor.dirs.isEmpty { node.children = visitor.dirs.map { $0 } }
+                if !visitor.files.isEmpty { node.files = visitor.files.map { $0 } }
                 node.ownBytes = visitor.bytes
                 node.fileCount = visitor.count
                 cloud += visitor.cloudDirs

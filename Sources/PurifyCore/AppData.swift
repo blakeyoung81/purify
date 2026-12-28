@@ -98,7 +98,7 @@ public enum AppData {
                 left -= known
                 // A folder is offered whole only if nothing in it was split out, so nothing is listed twice.
                 if found.count == before {
-                    found.append(.init(path: c.path, title: c.name, why: personal[n] ?? "Tidemark doesn't recognise this folder. Leave it unless you do.", bytes: rest, safety: .review)); left -= rest
+                    found.append(.init(path: c.path, title: c.name, why: personal[n] ?? "Purify doesn't recognise this folder. Leave it unless you do.", bytes: rest, safety: .review)); left -= rest
                 }
             }
             // The small folders and the known ones at the top.

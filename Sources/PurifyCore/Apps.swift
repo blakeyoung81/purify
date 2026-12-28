@@ -100,6 +100,8 @@ public struct StartupItem: Identifiable {
     public let app: String?
     public let advice: Advice
     public let why: String
+    /// The company or person whose signature is on the program.
+    public let signer: String?
 }
 
 public enum Startup {
@@ -132,7 +134,7 @@ public enum Startup {
                 let j = judge(label: label, program: program, script: script, home: home, forAll: all, missing: missing,
                               ids: (d["AssociatedBundleIdentifiers"] as? [String]) ?? (d["AssociatedBundleIdentifiers"] as? String).map { [$0] } ?? [], apps: apps)
                 out.append(StartupItem(file: file, label: label, program: script ?? program, forAllUsers: all, runsAtLogin: d["RunAtLoad"] as? Bool ?? (d["KeepAlive"] != nil), broken: missing,
-                                       title: j.title, app: j.app, advice: j.advice, why: j.why))
+                                       title: j.title, app: j.app, advice: j.advice, why: j.why, signer: missing ? nil : Signer.of(script ?? program)))
             }
         }
         return out.sorted { ($0.advice.rawValue, $0.forAllUsers ? 1 : 0, $0.title.lowercased(), $0.label) < ($1.advice.rawValue, $1.forAllUsers ? 1 : 0, $1.title.lowercased(), $1.label) }
@@ -153,7 +155,7 @@ public enum Startup {
         let mine = run.hasPrefix(home + "/") && named == nil && vendor == nil
         let title = appName ?? vendor ?? (mine ? (run as NSString).lastPathComponent : label)
         if missing {
-            return (title, app, .leftover, forAll ? "The program it starts is gone, so it does nothing. Removing it needs an administrator, so Tidemark leaves it alone."
+            return (title, app, .leftover, forAll ? "The program it starts is gone, so it does nothing. Removing it needs an administrator, so Purify leaves it alone."
                                                   : "The program it starts is gone, so it does nothing. Safe to remove.")
         }
         if l.hasPrefix("homebrew.mxcl.") { return (String(label.dropFirst(14)), nil, .choice, "A background service you started with Homebrew. Keep it if your projects use it.") }

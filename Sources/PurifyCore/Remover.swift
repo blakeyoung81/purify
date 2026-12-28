@@ -39,6 +39,8 @@ public enum Guard {
         if parts.count == 1, parts[0].hasPrefix("."), Fingerprint(p)?.isFolder ?? true { return "It holds a tool's settings, and maybe sign-ins. Look inside instead." }
         if [".ssh", ".gnupg", ".aws", ".Trash"].contains(parts[0]) { return "This holds keys, or is already in the Trash." }
         if rel.lowercased().contains(".photoslibrary") { return "Photos manages this library. Remove photos in Photos." }
+        if let why = AITools.refusal(parts) { return why }
+        if AITools.isCurrentVersion(p, home: home) { return "This is the Claude Code version in use." }
         if parts[0] == "Library" {
             if parts.count == 2 { return "macOS needs this Library folder." }
             let sealed: Set<String> = ["Keychains", "Mail", "Messages", "Mobile Documents", "CloudStorage", "Accounts", "Calendars",
@@ -126,7 +128,7 @@ public struct Refusal: Identifiable, Sendable {
     public let reason: String
 }
 
-/// The only code in Tidemark that changes files. Everything goes to the Trash first, with a receipt.
+/// The only code in Purify that changes files. Everything goes to the Trash first, with a receipt.
 public final class Remover {
     public typealias Trash = (URL) throws -> URL
     let home: String
