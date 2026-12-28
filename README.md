@@ -21,9 +21,9 @@ Nine icons, each with one picture, a few words and one round button. The lists a
 
 ## What the malware scan can and can't do
 
-It reads the malware rules (XProtect) that Apple keeps up to date on every Mac, with Purify's own scanning engine. The rules are read where they are and are not part of this repository. It checks programs, scripts, startup items and downloads, and also points out apps that were changed after signing and startup items that behave oddly.
+It reads the malware rules (XProtect) that Apple keeps up to date on every Mac, with Purify's own scanning engine. The rules are read where they are and are not part of this repository. It checks programs, scripts, startup items and downloads, passes over photos and other plain files that aren't marked as able to run, and also points out apps that were changed after signing and startup items that behave oddly.
 
-It finds malware Apple already knows. It can't recognise brand-new threats, look inside unopened disk images and zip files, or watch in the background. It is a second look, not a replacement for macOS's own protection.
+It finds malware Apple already knows. It can't recognise brand-new threats or look inside unopened disk images and zip files. While Purify is open, menu bar included, it also checks what lands in Downloads and in your startup folder, and turns the menu bar icon into a warning when something matches. It is a second look, not a replacement for macOS's own protection.
 
 ## When it goes online
 

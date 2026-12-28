@@ -15,7 +15,10 @@ if let i = CommandLine.arguments.firstIndex(of: "--malware") {
     print("version \(s.version), \(s.rules.count) rules, skipped \(s.rules.skipped), short \(s.rules.short.count) \(s.rules.short.prefix(60).joined(separator: " "))")
     let apps = Apps.bundles(in: appFolders)
     let keep = CommandLine.arguments.last!.hasSuffix(".plist") ? CommandLine.arguments.last! : nil
-    let r = Malware.scan(home: home, everything: all, apps: apps.map(\.path), startup: Startup.scan(home: home, system: env["PURIFY_HOME"] == nil, apps: apps), source: s, sample: env["PURIFY_HOME"] != nil, memory: keep.map(Malware.Memory.load) ?? .init())
+    let began = Date(); nonisolated(unsafe) var told = Date()
+    let r = Malware.scan(home: home, everything: all, apps: apps.map(\.path), startup: Startup.scan(home: home, system: env["PURIFY_HOME"] == nil, apps: apps), source: s, sample: env["PURIFY_HOME"] != nil, memory: keep.map(Malware.Memory.load) ?? .init()) { p in
+        let now = Date(); if now.timeIntervalSince(told) > 15 { told = now; FileHandle.standardError.write(Data("\(Int(now.timeIntervalSince(began))) s, \(Int(p.part * 100))%, \(p.checked) checked\n".utf8)) }
+    }
     keep.map(r.memory.save)
     print("\(r.checked) files checked, \(r.unread) not readable, \(Int(r.seconds)) s"); for f in r.findings { print("   \(f.level) \(f.title): \(f.why)\n        \(f.file)") }
     exit(0)

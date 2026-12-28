@@ -44,6 +44,11 @@ enum Phase: Equatable { case idle, working(String), ready }
     @Published var malwareProgress: Malware.Progress?
     @Published var malwareSource: (version: String, count: Int, updated: Date?)?
     @Published var malwareEverything = false
+    /// Threats noticed as they arrived.
+    @Published var caught: [Finding] = []
+    @Published var watching = UserDefaults.standard.object(forKey: Watch.key) as? Bool ?? true { didSet { UserDefaults.standard.set(watching, forKey: Watch.key); if watching { watch.start() } else { watch.stop() } } }
+    lazy var watch = Watch(home: home) { [weak self] f in guard let self else { return }; let have = Set(self.findings.map(\.file)); self.caught += f.filter { !have.contains($0.file) && !self.isKept($0.remove) } }
+    var findings: [Finding] { let known = Set(malware?.findings.map(\.file) ?? []); return caught.filter { !known.contains($0.file) } + (malware?.findings ?? []) }
     @Published var traces: [Trace] = []
     @Published var updates: Updates.Answer?
     @Published var checkingUpdates = false
@@ -227,22 +232,25 @@ enum Phase: Equatable { case idle, working(String), ready }
         guard malwareProgress == nil else { return }
         malwareProgress = .init(); malwareCancel = CancelFlag()
         let flag = malwareCancel, home = home, folders = appFolders, sample = isSample, all = malwareEverything, file = support + "/checked.plist"
-        let r = await Task.detached(priority: .userInitiated) { () -> (Malware.Report, (String, Int, Date?))? in
+        let r = await Task.detached(priority: all ? .utility : .userInitiated) { () -> (Malware.Report, (String, Int, Date?))? in
             guard let s = Malware.source() else { return nil }
+            // Keeps macOS from slowing the scan down when the window is out of sight. The Mac can still go to sleep.
+            let busy = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Checking for malware"); defer { ProcessInfo.processInfo.endActivity(busy) }
             let apps = Apps.bundles(in: folders), startup = Startup.scan(home: home, system: !sample, apps: apps)
             let r = Malware.scan(home: home, everything: all, apps: apps.map(\.path), startup: startup, source: s, sample: sample, memory: .load(file), cancel: flag) { p in Task { @MainActor in if self.malwareProgress != nil, !flag.isCancelled { self.malwareProgress = p } } }
-            if !flag.isCancelled { try? FileManager.default.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true); r.memory.save(file) }
+            try? FileManager.default.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true); r.memory.save(file)
             return (r, (s.version, s.rules.count, s.updated))
         }.value
         if flag.isCancelled { return }
         malwareProgress = nil
         guard let r else { notice = "The malware rules on this Mac can't be read, so nothing was checked."; return }
-        malwareSource = r.1; malware = r.0; malware?.findings.removeAll { isKept($0.remove) }
+        UserDefaults.standard.set(true, forKey: "scannedMalware"); if watching { watch.start() }
+        caught = []; malwareSource = r.1; malware = r.0; malware?.findings.removeAll { isKept($0.remove) }
         readTraces()
     }
     func stopMalware() { malwareCancel.cancel(); malwareProgress = nil }
     func item(_ f: Finding) -> Item { Item(path: f.remove, title: f.title, detail: f.why, bytes: f.bytes, source: Screen.malware.rawValue, safety: .review) }
-    var threats: [Finding] { malware?.findings.filter { $0.level == .threat } ?? [] }
+    var threats: [Finding] { findings.filter { $0.level == .threat } }
 
     func readTraces() {
         let home = home, folders = appFolders
@@ -495,7 +503,7 @@ enum Phase: Equatable { case idle, working(String), ready }
         }
         photos = photos?.compactMap { s in let c = s.shots.filter { left($0.path) }; return c.count > 1 ? PhotoSet(shots: c) : nil }
         videos = videos?.compactMap { s in let c = s.shots.filter { left($0.path) }; return c.count > 1 ? PhotoSet(shots: c) : nil }
-        startup = startup.filter { left($0.file) }; traces = traces.filter { left($0.path) }; malware?.findings.removeAll { !left($0.remove) }
+        startup = startup.filter { left($0.file) }; traces = traces.filter { left($0.path) }; malware?.findings.removeAll { !left($0.remove) }; caught.removeAll { !left($0.remove) }
         apps = apps?.filter { left($0.path) }.map { a in
             let related = a.related.filter { left($0.path) }, parts = a.parts.filter { left($0.path) }
             return AppInfo(path: a.path, name: a.name, bundleID: a.bundleID, version: a.version, bytes: a.bytes, lastUsed: a.lastUsed, fromAppStore: a.fromAppStore, isRunning: a.isRunning,

@@ -77,6 +77,9 @@ struct MenuPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 9) { Drip(size: 26); VStack(alignment: .leading, spacing: 1) { Text("\(size(m.space.free)) free").font(.system(size: 15, weight: .bold)); Text("of \(size(m.space.total))").font(.system(size: 11)).foregroundStyle(Color.quiet) }; Spacer() }
+            if let t = m.threats.first {
+                Button { open(.malware) } label: { HStack(spacing: 9) { Image(systemName: "exclamationmark.shield.fill").foregroundStyle(Color.buoy); VStack(alignment: .leading, spacing: 1) { Text(plural(m.threats.count, "threat")).fontWeight(.semibold); Text(t.title).font(.system(size: 11)).foregroundStyle(Color.quiet).lineLimit(1) }; Spacer(); Image(systemName: "chevron.right").foregroundStyle(Color.quiet) }.font(.system(size: 12.5)).padding(11).pane(12).contentShape(Rectangle()) }.buttonStyle(.plain)
+            }
             if let v = live.now {
                 VStack(spacing: 8) {
                     line("memorychip", "Memory", v.pressureWord, v.pressureColor); line("cpu", "Processor", "\(Int(v.cpu * 100))%", v.hot ? .buoy : .ink)
@@ -86,7 +89,7 @@ struct MenuPanel: View {
                 Text("Using the most memory").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.quiet)
                 ForEach(live.apps.prefix(3)) { b in HStack(spacing: 8) { Picture(name: b.name, app: b.bundle, size: 18); Text(b.name).lineLimit(1); Spacer(); Bytes(value: b.memory).foregroundStyle(Color.quiet) }.font(.system(size: 12.5)) }
             }
-            HStack(spacing: 8) { Button("Smart Scan") { open(.smart); Task { await m.smartScan() } }.buttonStyle(.primary); Button("Open") { open(m.screen) }.buttonStyle(.quiet); Spacer(); Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.quiet) }.padding(.top, 2)
+            HStack(spacing: 8) { Button("Smart Scan") { open(.smart); Task { await m.smartScan() } }.buttonStyle(.primary); Button("Open") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }.buttonStyle(.quiet); Spacer(); Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.quiet) }.padding(.top, 2)
         }.padding(16).frame(width: 290).foregroundStyle(Color.ink).background(Backdrop(screen: .overview)).tint(.white).preferredColorScheme(.dark)
             .task { m.space = DiskSpace.now(m.home); await live.run() }
     }

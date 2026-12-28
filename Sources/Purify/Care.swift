@@ -68,7 +68,7 @@ struct UpkeepView: View {
 
 /// Black on every display, with the keyboard ignored, until you click.
 @MainActor enum ScreenCleaner {
-    private static var windows: [NSWindow] = [], monitor: Any?
+    private static var windows: [NSWindow] = [], monitor: Any?, limit: Task<Void, Never>?
     private final class Black: NSWindow { override var canBecomeKey: Bool { true } }
     static func start() {
         guard windows.isEmpty else { return }
@@ -78,9 +78,11 @@ struct UpkeepView: View {
         }
         NSApp.presentationOptions = [.hideDock, .hideMenuBar, .disableProcessSwitching]
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { _ in nil }
+        // Never leaves anyone stuck in front of a black screen.
+        limit = Task { try? await Task.sleep(for: .seconds(180)); if !Task.isCancelled { stop() } }
     }
     static func stop() {
-        if let monitor { NSEvent.removeMonitor(monitor) }; monitor = nil
+        if let monitor { NSEvent.removeMonitor(monitor) }; monitor = nil; limit?.cancel(); limit = nil
         NSApp.presentationOptions = []; windows.forEach { $0.close() }; windows = []
     }
     private struct Hint: View {

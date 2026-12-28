@@ -385,6 +385,41 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(hit, ["long"])
     }
 
+    func testDisguisedProgramsAreFound() throws {
+        try fm.createDirectory(atPath: home + "/Music", withIntermediateDirectories: true)
+        for (n, mode) in [("song.txt", 0o755), ("notes.txt", 0o644), ("tool", 0o644), ("odd.xyz", 0o644)] {
+            try "#!/bin/sh\n".write(toFile: home + "/Music/" + n, atomically: true, encoding: .utf8); try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: home + "/Music/" + n)
+        }
+        XCTAssertEqual(Set(Malware.candidates([home + "/Music"], home: home, deep: true, cancel: CancelFlag()).map { ($0.path as NSString).lastPathComponent }), ["song.txt", "tool", "odd.xyz"])
+    }
+    func testAStoppedScanCarriesOn() throws {
+        guard let s = Malware.source() else { throw XCTSkip("no rules on this Mac") }
+        let dir = home + "/Downloads"; try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        for i in 0..<400 { try "#!/bin/sh\necho \(i)\n".write(toFile: dir + "/s\(i).sh", atomically: true, encoding: .utf8) }
+        let flag = CancelFlag()
+        let half = Malware.scan(home: home, everything: false, apps: [], startup: [], source: s, sample: true, cancel: flag) { if $0.checked > 0 { flag.cancel() } }
+        XCTAssertGreaterThan(half.memory.clean.count, 0); XCTAssertLessThan(half.memory.clean.count, 400)
+        let full = Malware.scan(home: home, everything: false, apps: [], startup: [], source: s, sample: true, memory: half.memory)
+        XCTAssertTrue(half.memory.clean.isSubset(of: full.memory.clean)); XCTAssertGreaterThanOrEqual(full.checked, 400); XCTAssertTrue(full.findings.isEmpty)
+    }
+    func testEmptyTrashStaysInsideTheTrash() throws {
+        try fm.createDirectory(atPath: home + "/.Trash/folder", withIntermediateDirectories: true); try make("keep.txt", 100); try make(".Trash/folder/a.txt", 5000)
+        try fm.createSymbolicLink(atPath: home + "/.Trash/link", withDestinationPath: home + "/keep.txt")
+        XCTAssertEqual(Remover.trash(home)?.count, 2)
+        XCTAssertEqual(Remover(home: home, historyFile: URL(fileURLWithPath: base + "/history.json")).emptyTrash(), 0)
+        XCTAssertEqual(Remover.trash(home)?.count, 0); XCTAssertTrue(fm.fileExists(atPath: home + "/keep.txt"), "what a link points to stays")
+    }
+    func testNewDownloadsAreChecked() throws {
+        guard let s = Malware.source() else { throw XCTSkip("no rules on this Mac") }
+        try fm.createDirectory(atPath: home + "/Downloads", withIntermediateDirectories: true)
+        let text = ["X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD", "-ANTIVIRUS-TEST-FILE!$H+H*"].joined(), start = Date().addingTimeInterval(-30)
+        try text.write(toFile: home + "/Downloads/player.com.crdownload", atomically: true, encoding: .utf8)
+        var r = Malware.arrived(home: home, since: start, source: s); XCTAssertTrue(r.findings.isEmpty && r.waiting, "a half-finished download waits")
+        try fm.moveItem(atPath: home + "/Downloads/player.com.crdownload", toPath: home + "/Downloads/player.com")
+        r = Malware.arrived(home: home, since: start, source: s); XCTAssertEqual(r.findings.map(\.file), [home + "/Downloads/player.com"]); XCTAssertFalse(r.waiting)
+        XCTAssertTrue(Malware.arrived(home: home, since: Date().addingTimeInterval(60), source: s).findings.isEmpty, "older files are not checked again")
+    }
+
     // MARK: updates
 
     private func app(_ folder: String, _ name: String, _ id: String, _ version: String, build: String? = nil) throws -> String {

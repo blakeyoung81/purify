@@ -32,6 +32,10 @@ import PurifyCore
             await m.checkUpdates(); print("updates:", m.updates.map { $0.updates.map { "\($0.name) \($0.installed) \($0.latest)" } } ?? [], "malware:", m.malware?.findings.map(\.title) ?? [])
             if let u = m.newVersions.first { await m.install(u); print("install of an unsigned sample:", m.updateTrouble[u.app] ?? "went in") }
         }
+        if m.isSample, let bad = m.threats.first {   // the same harmless test file arrives while the app is open
+            try? await Task.sleep(for: .seconds(2)); try? FileManager.default.copyItem(atPath: bad.file, toPath: m.home + "/Downloads/second-player.com"); try? await Task.sleep(for: .seconds(8))
+            print("caught on arrival:", m.caught.map { ($0.file as NSString).lastPathComponent }); try? FileManager.default.removeItem(atPath: m.home + "/Downloads/second-player.com"); m.caught = []
+        }
         for s in Section.allCases.dropLast() { m.go(s); await shot("c-\(s.rawValue.replacingOccurrences(of: " ", with: "-"))") }
         do {
             for (n, s) in Screen.allCases.enumerated() { m.screen = s; if s == .speed { try? await Task.sleep(for: .seconds(2)) }; await shot("\(n + 1)-\(s.rawValue.replacingOccurrences(of: " ", with: "-"))") }

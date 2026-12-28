@@ -243,14 +243,14 @@ struct SelectAll: View {
 struct ItemRow: View {
     @EnvironmentObject var m: Model
     let item: Model.Item, among: [Model.Item]
-    var date: Date?
+    var date: Date?, brief = false
     var body: some View {
         let on = m.binding(item, among: among), why = on.wrappedValue ? nil : item.busy ?? m.refusal(item.path)
         Row(picked: on.wrappedValue, path: item.path, ask: Question(item, home: m.home), tap: { m.tap(item, among: among) }) {
             Toggle("Remove \(item.title)", isOn: on).toggleStyle(.tick).labelsHidden().disabled(why != nil)
             ItemPicture(path: item.path)
             TwoLines(title: item.title, detail: why ?? (item.safety == .review ? item.detail : ""), full: why ?? item.detail)
-            Spacer(minLength: 8); if let date { DateText(date: date) }; if let s = item.safety { SafetyTag(safety: s) }; RowBytes(value: item.total)
+            Spacer(minLength: 8); if let date { DateText(date: date) }; if let s = item.safety { SafetyTag(safety: s, brief: brief) }; RowBytes(value: item.total)
         }
     }
 }
@@ -397,11 +397,11 @@ extension Safety {
 }
 struct SafetyTag: View {
     let safety: Safety
-    var keep = false
+    var keep = false, brief = false
     var body: some View {
         // The colour says it. Words are kept for what needs care.
-        HStack(spacing: 7) { Circle().fill(keep ? Color.quiet : safety.color).frame(width: 8, height: 8); if keep || safety == .review { Text(keep ? "Keep" : safety.label).font(.system(size: 12)).foregroundStyle(Color.quiet) } }
-            .frame(width: 82, alignment: .leading).help(keep ? "Keep this" : safety.meaning).accessibilityElement(children: .ignore).accessibilityLabel(keep ? "Keep" : safety.label)
+        HStack(spacing: 7) { Circle().fill(keep ? Color.quiet : safety.color).frame(width: 8, height: 8); if keep || safety == .review && !brief { Text(keep ? "Keep" : safety.label).font(.system(size: 12)).foregroundStyle(Color.quiet) } }
+            .frame(width: brief ? 8 : 82, alignment: .leading).help(keep ? "Keep this" : safety.meaning).accessibilityElement(children: .ignore).accessibilityLabel(keep ? "Keep" : safety.label)
     }
 }
 

@@ -23,7 +23,7 @@ struct PurifyApp: App {
     @ObservedObject private var menu = MenuSwitch.shared
     var body: some Scene {
         Window("Purify", id: "main") {
-            RootView().environmentObject(m).frame(minWidth: 960, minHeight: 640).task { await Snapshots.runIfAsked(m) }
+            RootView().environmentObject(m).frame(minWidth: 960, minHeight: 640).task { if m.watching, UserDefaults.standard.bool(forKey: "scannedMalware") { m.watch.start() }; await Snapshots.runIfAsked(m) }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1140, height: 760)
@@ -50,7 +50,7 @@ private struct ReviewItem: View {
 }
 private struct MenuLabel: View {
     @ObservedObject var m: Model
-    var body: some View { Image(systemName: "drop.halffull"); Text(size(m.space.free)) }
+    var body: some View { Image(systemName: m.threats.isEmpty ? "drop.halffull" : "exclamationmark.shield.fill"); Text(m.threats.isEmpty ? size(m.space.free) : plural(m.threats.count, "threat")) }
 }
 
 struct RootView: View {

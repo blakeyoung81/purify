@@ -7,23 +7,25 @@ struct MalwareView: View {
         if let p = m.malwareProgress { Working(title: "Looking for malware…", detail: shortPath(p.path, home: m.home), value: p.part) { m.stopMalware() } }
         else {
             VStack(spacing: 0) {
-                PageHeader(title: m.malware == nil ? "Malware" : m.threats.isEmpty ? "No known malware" : "\(plural(m.threats.count, "threat")) found", detail: about) {
+                PageHeader(title: m.malware == nil && m.caught.isEmpty ? "Malware" : m.threats.isEmpty ? "No known malware" : "\(plural(m.threats.count, "threat")) found", detail: about) {
+                    Toggle(isOn: $m.watching) { Text("Check new downloads").font(.system(size: 13)).foregroundStyle(Color.ink).fixedSize() }.toggleStyle(.labelledTick)
                     Choice(options: [("Quick", false), ("Everything", true)], pick: $m.malwareEverything).help("Quick checks the places malware settles. Everything reads your whole home folder and takes several minutes.")
                     Button(m.malware == nil ? "Scan" : "Scan again") { Task { await m.scanMalware() } }.buttonStyle(.primary)
                 }
                 if let r = m.malware {
-                    if r.findings.isEmpty { Empty(symbol: Screen.malware.symbol, title: "All clear", detail: "\(r.checked.formatted()) programs, scripts and downloads checked. None match Apple's malware rules.") }
-                    else { Page { group("Threats", .threat, r); group("Worth a look", .caution, r) } }
-                } else { Empty(symbol: Screen.malware.symbol, title: "Not checked yet", detail: "Compares your programs, scripts and downloads with the malware rules Apple keeps on this Mac.") }
+                    if m.findings.isEmpty { Empty(symbol: Screen.malware.symbol, title: "All clear", detail: "\(r.checked.formatted()) programs, scripts and downloads checked. None match Apple's malware rules.") }
+                    else { lists }
+                } else if !m.caught.isEmpty { lists } else { Empty(symbol: Screen.malware.symbol, title: "Not checked yet", detail: "Compares your programs, scripts and downloads with the malware rules Apple keeps on this Mac.") }
             }
         }
     }
+    var lists: some View { Page { group("Threats", .threat); group("Worth a look", .caution) } }
     var about: String {
         let s = m.malwareSource.map { " \($0.count) rules, version \($0.version)\($0.updated.map { ", from \($0.formatted(date: .abbreviated, time: .omitted))" } ?? "")." } ?? ""
-        return "Uses the malware rules that Apple keeps up to date on every Mac.\(s) It finds known malware for the Mac. It can't recognise brand-new threats, look inside unopened disk images and zip files, or watch in the background. Nothing leaves this Mac."
+        return "Uses the malware rules that Apple keeps up to date on every Mac.\(s) It finds known malware for the Mac. It can't recognise brand-new threats or look inside unopened disk images and zip files. While Purify is open, menu bar included, it also checks new downloads. Nothing leaves this Mac."
     }
-    @ViewBuilder func group(_ title: String, _ level: Finding.Level, _ r: Malware.Report) -> some View {
-        let list = r.findings.filter { $0.level == level }, items = list.filter { !$0.remove.isEmpty && m.allowed($0.remove) }.map { m.item($0) }
+    @ViewBuilder func group(_ title: String, _ level: Finding.Level) -> some View {
+        let list = m.findings.filter { $0.level == level }, items = list.filter { !$0.remove.isEmpty && m.allowed($0.remove) }.map { m.item($0) }
         if !list.isEmpty {
             GroupTitle(title: title, detail: level == .threat ? "Move these to the Trash." : "Unusual, but often harmless.") { if !items.isEmpty, level == .threat { SelectAll(items: items) } }
             ForEach(list) { f in

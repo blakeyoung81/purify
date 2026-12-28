@@ -37,8 +37,8 @@ struct AIToolsView: View {
             ForEach(keep) { i in ItemRow(item: i, among: keep) }
         }
         if !talks.isEmpty {
-            GroupTitle(title: "\(t.name) conversations", detail: plural(talks.count, "conversation")) { HStack(spacing: 14) { SelectAll(items: items); Bytes(value: items.reduce(0) { $0 + $1.total }) } }
-            ForEach(Array(zip(talks, items)), id: \.0.path) { a, i in ItemRow(item: i, among: items, date: a.modified) }
+            GroupTitle(title: "\(t.name) conversations", detail: "Check these before you remove them.") { HStack(spacing: 14) { SelectAll(items: items); Bytes(value: items.reduce(0) { $0 + $1.total }) } }
+            ForEach(Array(zip(talks, items)), id: \.0.path) { a, i in ItemRow(item: i, among: items, date: a.modified, brief: true) }
         }
         if t.small.count > 0, search.isEmpty { Text("\(plural(t.small.count, "smaller conversation")), \(size(t.small.bytes)) together, not listed.").font(.system(size: 12)).foregroundStyle(Color.quiet).padding(.horizontal, Metric.row).padding(.vertical, 10) }
     }

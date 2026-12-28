@@ -11,6 +11,7 @@ typedef struct {
     uint64_t fileid;
     int64_t  mtime;
     uint32_t flags;       // st_flags
+    uint32_t mode;        // permission bits
     uint32_t linkcount;
     int64_t  allocsize;
     int64_t  datalength;
