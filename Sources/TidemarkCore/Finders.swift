@@ -1,3 +1,4 @@
+import AVFoundation
 import CryptoKit
 import Foundation
 import ImageIO
@@ -71,6 +72,9 @@ public enum BigFiles {
     }
 }
 
+/// Which one stays when extras are selected automatically.
+public enum KeepRule: Sendable { case newest, best }
+
 public struct DuplicateSet: Identifiable {
     public struct Copy: Identifiable {
         public var id: String { path }
@@ -90,6 +94,14 @@ public struct DuplicateSet: Identifiable {
     public var frees: Int64 { copies.dropFirst().reduce(0) { $0 + $1.frees } }
     /// Extra copies that are safe to tick in one go: not inside a code project.
     public var loose: [Copy] { copies.dropFirst().filter { $0.project == nil } }
+    /// What to select for a rule. Copies inside code projects are never selected, and one copy always stays.
+    public func extras(_ rule: KeepRule) -> [Copy] {
+        guard rule == .newest else { return loose }
+        // Equal dates are common, because copying keeps the date. Then the suggested copy stays.
+        var keep = copies[0]
+        for c in copies.dropFirst() where c.modified.timeIntervalSince(keep.modified) > 1 { keep = c }
+        return copies.filter { $0.path != keep.path && $0.project == nil }
+    }
     public var sharesStorage: Bool { frees < length / 10 }
     public init(id: String, name: String, length: Int64, copies: [Copy], keepReason: String) {
         self.id = id; self.name = name; self.length = length; self.copies = copies; self.keepReason = keepReason
@@ -205,8 +217,22 @@ public struct PhotoSet: Identifiable {
         public let bytes: Int64
         public let width: Int, height: Int
         public let taken: Date
+        /// Set for videos.
+        public var seconds: Double? = nil
+        var bits: [UInt64] = []
+        /// How alike two shots look: 0 is the same, 256 is nothing in common. The worst frame counts for videos.
+        func distance(_ o: Shot) -> Int {
+            guard !bits.isEmpty, bits.count == o.bits.count else { return 256 }
+            return stride(from: 0, to: bits.count, by: 4).map { i in (i..<i + 4).reduce(0) { $0 + (bits[$1] ^ o.bits[$1]).nonzeroBitCount } }.max() ?? 256
+        }
     }
     public var id: String { shots[0].path }
+    /// What to select for a rule: only shots that look almost the same as the one that stays.
+    public func extras(_ rule: KeepRule) -> [Shot] {
+        var keep = shots[0]
+        if rule == .newest { for s in shots.dropFirst() where s.taken.timeIntervalSince(keep.taken) > 1 { keep = s } }
+        return shots.filter { $0.path != keep.path && $0.distance(keep) <= 24 }
+    }
     /// First is the suggested keeper: most pixels, then the largest file.
     public let shots: [Shot]
     public init(shots: [Shot]) { self.shots = shots }
@@ -286,6 +312,75 @@ public enum SimilarPhotos {
             if let d = df.date(from: s) { taken = d }
         }
         return Look(bits: bits, aspect: Double(thumb.width) / Double(thumb.height),
-                    shot: .init(path: f.path, bytes: f.bytes, width: w, height: h, taken: taken))
+                    shot: .init(path: f.path, bytes: f.bytes, width: w, height: h, taken: taken, bits: [bits.0, bits.1, bits.2, bits.3]))
+    }
+}
+
+/// Videos of the same length and shape whose frames match: re-exports, re-downloads and compressed copies.
+public enum SimilarVideos {
+    public static func find(_ index: DiskIndex, home: String, cancel: CancelFlag = CancelFlag(), progress: ((Double) -> Void)? = nil) -> [PhotoSet] {
+        let cache = Places.ManagedCache(home: home), projects = Places.ProjectCache(home: home)
+        let scopes = ["Movies", "Pictures", "Downloads", "Desktop", "Documents"].map { "\(home)/\($0)/" }
+        let files = index.files.filter { f in
+            guard ["mp4", "mov", "m4v"].contains(f.ext), f.length >= 1_000_000, !f.cloudOnly, !cache.isManaged(f.dir) else { return false }
+            let p = f.path
+            return scopes.contains { p.hasPrefix($0) } && projects.project(of: f.dir.path) == nil
+        }
+        // Length is cheap to read. Frames are only read for videos that share a length and shape with another.
+        let lock = NSLock(), next = Counter()
+        var all: [PhotoSet.Shot] = []
+        DispatchQueue.concurrentPerform(iterations: 6) { _ in
+            while let i = next.take(below: files.count), !cancel.isCancelled {
+                let s = autoreleasepool { measure(files[i]) }
+                lock.lock(); if let s { all.append(s) }; if i % 20 == 0 { progress?(Double(i) / Double(files.count) * 0.4) }; lock.unlock()
+            }
+        }
+        all.sort { ($0.seconds ?? 0, $0.path) < ($1.seconds ?? 0, $1.path) }
+        let near = all.indices.filter { i in (i > 0 && alike(all[i - 1], all[i])) || (i + 1 < all.count && alike(all[i], all[i + 1])) }.map { all[$0] }
+        let turn = Counter()
+        var shots: [PhotoSet.Shot] = []
+        DispatchQueue.concurrentPerform(iterations: 4) { _ in
+            while let i = turn.take(below: near.count), !cancel.isCancelled {
+                let b = autoreleasepool { frames(near[i]) }
+                lock.lock(); if let b { var s = near[i]; s.bits = b; shots.append(s) }; progress?(0.4 + Double(i) / Double(near.count) * 0.6); lock.unlock()
+            }
+        }
+        return cancel.isCancelled ? [] : group(shots)
+    }
+    static func alike(_ a: PhotoSet.Shot, _ b: PhotoSet.Shot) -> Bool { abs((a.seconds ?? 0) - (b.seconds ?? 0)) <= 0.5 }
+
+    static func group(_ shots: [PhotoSet.Shot]) -> [PhotoSet] {
+        let s = shots.sorted { ($0.seconds ?? 0, $0.path) < ($1.seconds ?? 0, $1.path) }
+        var used = [Bool](repeating: false, count: s.count), out: [PhotoSet] = []
+        for i in s.indices where !used[i] {
+            var set = [s[i]], j = i + 1
+            while j < s.count, alike(s[i], s[j]) {
+                let shape = abs(Double(s[i].width) / Double(s[i].height) - Double(s[j].width) / Double(s[j].height)) < 0.03
+                if !used[j], shape, s[i].distance(s[j]) <= 38 { set.append(s[j]); used[j] = true }
+                j += 1
+            }
+            if set.count > 1 { out.append(PhotoSet(shots: set.sorted { ($0.width * $0.height, $0.bytes, $1.path) > ($1.width * $1.height, $1.bytes, $0.path) })) }
+        }
+        return out.sorted { $0.extraBytes > $1.extraBytes }
+    }
+
+    static func measure(_ f: FileRecord) -> PhotoSet.Shot? {
+        let a = AVURLAsset(url: URL(fileURLWithPath: f.path))
+        guard let t = a.tracks(withMediaType: .video).first else { return nil }
+        let r = CGRect(origin: .zero, size: t.naturalSize).applying(t.preferredTransform), s = a.duration.seconds
+        guard s.isFinite, s >= 1, abs(r.width) > 100, abs(r.height) > 100 else { return nil }
+        return .init(path: f.path, bytes: f.bytes, width: Int(abs(r.width)), height: Int(abs(r.height)), taken: f.modified, seconds: s)
+    }
+    /// Five moments. A screen recording can look the same at one of them and differ at the next.
+    static func frames(_ s: PhotoSet.Shot) -> [UInt64]? {
+        let g = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: s.path)))
+        g.appliesPreferredTrackTransform = true; g.maximumSize = CGSize(width: 160, height: 160)
+        g.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 10); g.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 10)
+        var out: [UInt64] = []
+        for at in [0.1, 0.3, 0.5, 0.7, 0.9] {
+            guard let i = try? g.copyCGImage(at: CMTime(seconds: (s.seconds ?? 0) * at, preferredTimescale: 600), actualTime: nil), let b = SimilarPhotos.fingerprint(i) else { return nil }
+            out += [b.0, b.1, b.2, b.3]
+        }
+        return out
     }
 }

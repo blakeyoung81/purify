@@ -6,9 +6,14 @@ Build it with `./scripts/package.sh` (needs Xcode, macOS 14 or later), then open
 
 ## What it does
 
-- **Overview**: the disk as a tank, with a dashed line where the level would drop to after clearing what rebuilds itself.
+- **Overview**: the disk as a glass of water, with a line where the level would drop to after clearing what is safe.
+- **Smart Scan**: one list of what is safe to clear, already ticked for you to review. Your own big files, duplicates and unused apps are listed separately and never ticked.
 - **Caches and junk**: every item is tagged Rebuilds itself, Downloads again or Check first. Items of open apps are locked.
-- **Big files, Duplicates, Similar photos, Disk map, Apps, Startup items.**
+- **Duplicates, Photos and videos**: exact copies and near-identical shots. Select extras keeps the newest or the best, and one always stays.
+- **Apps**: what each app keeps, part by part. Smart clean selects only what the app can make or download again.
+- **Startup items**: what each one is for, grouped into leftovers, your choice and keep.
+- **Big files, Disk map**: tick files, folders or map tiles. Shift-click selects a range, and Select all is on every list.
+- Folders get an emoji or the real app icon. Unknown names are matched by Apple's on-device model, so nothing leaves the Mac.
 - **Cleanup history**: put items back, or delete for good only what Tidemark itself moved to the Trash.
 
 ## Safety rules in the code

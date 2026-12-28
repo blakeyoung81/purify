@@ -50,6 +50,17 @@ public struct RunningApps {
         if path.hasSuffix("/Caches/Google/Chrome") { return ids["com.google.chrome"] }
         if path.contains("/Library/Developer/Xcode/DerivedData") { return ids["com.apple.dt.xcode"] }
         guard path.contains("/Library/") || path.contains("/.cache/") else { return nil }
+        // Anything inside an app's own folder belongs to that app, however deep it is.
+        if let inside = path.components(separatedBy: "/Library/").dropFirst().first {
+            let p = inside.split(separator: "/").map(String.init)
+            if p.count > 1, ["Application Support", "Containers", "Caches", "Logs", "HTTPStorages", "WebKit"].contains(p[0]) {
+                let rest = p.dropFirst().joined(separator: "/") + "/"
+                for a in AppData.aliases where p[0] == "Application Support" && rest.hasPrefix(a.folder + "/") { if let n = ids[a.id] { return n } }
+                // A maker's folder, such as Google, is in use while any of its apps inside is.
+                for a in AppData.aliases where p[0] == "Application Support" && (a.folder + "/").hasPrefix(rest) { if let n = ids[a.id] { return n } }
+                if let n = owner(of: p[1]) { return n }
+            }
+        }
         return owner(of: ((path as NSString).lastPathComponent as NSString).replacingOccurrences(of: ".savedState", with: ""))
     }
     func owner(of folder: String) -> String? {
@@ -98,7 +109,7 @@ public struct JunkScanner {
     ]
 
     private static let browsers: [(folder: String, name: String, id: String)] = [
-        ("Google/Chrome", "Chrome", "com.google.chrome"), ("com.apple.Safari", "Safari", "com.apple.safari"),
+        ("Google/Chrome", "Chrome", "com.google.chrome"), 
         ("Firefox", "Firefox", "org.mozilla.firefox"), ("Mozilla", "Firefox", "org.mozilla.firefox"),
         ("Microsoft Edge", "Edge", "com.microsoft.edgemac"), ("BraveSoftware", "Brave", "com.brave.browser"),
         ("company.thebrowser.Browser", "Arc", "company.thebrowser.browser"),

@@ -5,9 +5,14 @@ import Foundation
 public enum Guard {
     public static func isSystemOwned(_ name: String) -> Bool {
         let n = name.lowercased()
-        return n.hasPrefix("com.apple.") || n.hasPrefix("group.com.apple.")
+        return n.hasPrefix("com.apple.") || n.contains(".com.apple.") || n.hasPrefix("group.com.apple.") || systemFolders.contains(n)
             || ["cloudkit", "geoservices", "passkit", "familycircle", "diagnosticreports", "metadata", "askpermissiond", "gamekit"].contains(n)
     }
+
+    /// Folders macOS keeps in Application Support without its own name on them. CloudDocs and FileProvider hold iCloud's record of your files.
+    static let systemFolders: Set<String> = ["clouddocs", "fileprovider", "addressbook", "callhistorydb", "callhistorytransactions", "knowledge", "differentialprivacy", "animoji", "icloud", "icloudmailagent",
+        "syncservices", "crashreporter", "dock", "icdd", "tcc", "networkserviceproxy", "locationaccessstored", "homeenergyd", "assistant", "contacts", "sirisuggestions", "stickersd", "controlcenter",
+        "privatecloudcomputed", "tipsd", "transparencyd", "trustedpeershelper", "videosubscriptionsd", "accessibility", "default.store", "facetime", "app store", "iconservices", "identityservicesd"]
 
     /// nil when removal is allowed, otherwise the reason in plain words.
     public static func refusal(for path: String, home: String) -> String? {
@@ -31,6 +36,7 @@ public enum Guard {
         let topLevel: Set<String> = ["Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", "Public", "Library", "Applications",
                                      ".Trash", ".ssh", ".gnupg", ".config", ".cache", ".local", ".aws", ".claude", ".zshrc", ".zprofile", ".gitconfig"]
         if parts.count == 1, topLevel.contains(parts[0]) { return "macOS or your tools need this folder." }
+        if parts.count == 1, parts[0].hasPrefix("."), Fingerprint(p)?.isFolder ?? true { return "It holds a tool's settings, and maybe sign-ins. Look inside instead." }
         if [".ssh", ".gnupg", ".aws", ".Trash"].contains(parts[0]) { return "This holds keys, or is already in the Trash." }
         if rel.lowercased().contains(".photoslibrary") { return "Photos manages this library. Remove photos in Photos." }
         if parts[0] == "Library" {
@@ -38,7 +44,7 @@ public enum Guard {
             let sealed: Set<String> = ["Keychains", "Mail", "Messages", "Mobile Documents", "CloudStorage", "Accounts", "Calendars",
                                        "Safari", "Photos", "Cookies", "IdentityServices", "Passwords", "Biome", "Application Scripts"]
             if sealed.contains(parts[1]) { return "macOS manages this data." }
-            if parts.count == 3, isSystemOwned(parts[2]) { return "macOS manages this data." }
+            if parts.count >= 3, isSystemOwned(parts[2]) { return "macOS manages this data." }
             if parts[1] == "Developer", parts.count == 3 { return "Xcode needs this folder." }
         }
         return nil

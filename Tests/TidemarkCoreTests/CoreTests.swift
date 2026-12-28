@@ -56,11 +56,11 @@ final class CoreTests: XCTestCase {
 
     func testGuardRefusals() throws {
         for p in ["Desktop/x", "Library/Keychains/k", "Library/Caches/com.apple.thing/x", "Library/Mail/m", ".ssh/id", "Pictures/P.photoslibrary/originals/a.jpg",
-                  "Library/Caches/com.vendor.app/x", "Library/Developer/Xcode/y", "ok/file"] { try make(p, 10) }
+                  "Library/Caches/com.vendor.app/x", "Library/Developer/Xcode/y", "Library/Application Support/CloudDocs/session", ".tool/x", "ok/file"] { try make(p, 10) }
         func no(_ r: String, line: UInt = #line) { XCTAssertNotNil(Guard.refusal(for: r.hasPrefix("/") ? r : home + "/" + r, home: home), r, line: line) }
         func yes(_ r: String, line: UInt = #line) { XCTAssertNil(Guard.refusal(for: home + "/" + r, home: home), r, line: line) }
         ["/", "/System", "/Users", "/etc/hosts", home, base, "/Applications", "Desktop", "Library", "Library/Caches", "Library/Developer/Xcode", "Library/Caches/com.apple.thing",
-         "Library/Keychains/k", "Library/Mail/m", ".ssh", ".ssh/id", "Pictures/P.photoslibrary", "Pictures/P.photoslibrary/originals/a.jpg", "ok/../Desktop", "ok/"].forEach { no($0) }
+         "Library/Keychains/k", "Library/Mail/m", ".ssh", ".ssh/id", "Pictures/P.photoslibrary", "Pictures/P.photoslibrary/originals/a.jpg", "ok/../Desktop", "ok/", "Library/Caches/com.apple.thing/x", "Library/Application Support/CloudDocs", "Library/Application Support/CloudDocs/session", ".tool"].forEach { no($0) }
         ["ok/file", "ok", "Desktop/x", "Library/Caches/com.vendor.app"].forEach { yes($0) }
     }
     func testGuardRefusesThroughSymlinkedParent() throws {
@@ -185,6 +185,47 @@ final class CoreTests: XCTestCase {
         try photo("a.png", shift: 0, hue: 0.1, size: 1600); try photo("a-small.png", shift: 2, hue: 0.1, size: 800); try photo("other.png", shift: 0, hue: 0.8, size: 1600)
         let sets = SimilarPhotos.find(DiskIndex.scan(home), home: home)
         XCTAssertEqual(sets.count, 1); XCTAssertEqual(sets.first?.shots.map { ($0.path as NSString).lastPathComponent }, ["a.png", "a-small.png"])
+    }
+    func testAutoSelectAlwaysLeavesOne() {
+        func c(_ p: String, _ t: Double, _ project: String? = nil) -> DuplicateSet.Copy { .init(path: p, modified: Date(timeIntervalSince1970: t), frees: 1, project: project) }
+        func set(_ c: [DuplicateSet.Copy]) -> DuplicateSet { DuplicateSet(id: "x", name: "x", length: 1, copies: c, keepReason: "") }
+        XCTAssertEqual(set([c("a", 100), c("b", 300), c("c", 200)]).extras(.newest).map(\.path), ["a", "c"])
+        XCTAssertEqual(set([c("a", 100), c("b", 100)]).extras(.newest).map(\.path), ["b"])           // same date: the suggested copy stays
+        XCTAssertEqual(set([c("a", 100), c("b", 300, "proj")]).extras(.newest).map(\.path), ["a"])
+        XCTAssertEqual(set([c("a", 300), c("b", 100, "proj")]).extras(.newest).map(\.path), [])        // never a project's own copy
+        func s(_ p: String, _ t: Double, _ b: UInt64) -> PhotoSet.Shot { .init(path: p, bytes: 1, width: 9, height: 9, taken: Date(timeIntervalSince1970: t), bits: [b, 0, 0, 0]) }
+        let photos = PhotoSet(shots: [s("big", 10, 0), s("late", 20, 3), s("different", 15, .max)])
+        XCTAssertEqual(photos.extras(.best).map(\.path), ["late"]); XCTAssertEqual(photos.extras(.newest).map(\.path), ["big"])
+    }
+    func testAppDataIsExplainedAndAddsUp() throws {
+        let root = "Library/Application Support/Chatty"
+        for (p, n) in [("Cache/d", 2_000_000), ("Code Cache/d", 2_000_000), ("vm/disk", 25_000_000), ("Partitions/one/Code Cache/d", 3_000_000), ("Partitions/one/Cache/d", 3_000_000),
+                       ("Projects/mine/cache/d", 22_000_000), ("settings.json", 5000)] { try make("\(root)/\(p)", n) }
+        try make("Library/HTTPStorages/com.v.chatty/c")
+        let index = DiskIndex.scan(home), rel = Apps.related("com.v.chatty", "Chatty", others: ["com.v.chatty"], home: home, index: index)
+        let parts = AppData.parts(of: rel, bundleID: "com.v.chatty", index: index)
+        XCTAssertEqual(parts.reduce(0) { $0 + $1.bytes }, rel.reduce(0) { $0 + $1.bytes })
+        XCTAssertEqual(Set(parts.filter { $0.safety == .rebuilds }.map { String($0.path.dropFirst((home + "/" + root).count + 1)) }), ["Cache", "Code Cache", "Partitions/one/Code Cache", "Partitions/one/Cache"])
+        XCTAssertTrue(parts.contains { $0.path.hasSuffix("/Projects") && $0.safety == .review })
+        XCTAssertEqual(parts.first { $0.path.contains("HTTPStorages") }?.safety, .review)
+        XCTAssertEqual(RunningApps(ids: ["com.google.chrome": "Chrome"]).using(home + "/Library/Application Support/Google"), "Chrome")
+        // An open app protects everything inside its own folder.
+        XCTAssertEqual(RunningApps(ids: ["chatty": "Chatty"]).using(home + "/" + root + "/Partitions/one/Cache"), "Chatty")
+        XCTAssertEqual(RunningApps(ids: ["com.google.chrome": "Chrome"]).using(home + "/Library/Application Support/Google/Chrome/Default/Cache"), "Chrome")
+    }
+    func testStartupAdvice() throws {
+        func j(_ label: String, _ program: String, script: String? = nil, all: Bool = false, missing: Bool = false, apps: [(path: String, id: String)] = []) -> StartupItem.Advice {
+            Startup.judge(label: label, program: program, script: script, home: home, forAll: all, missing: missing, ids: [], apps: apps).advice
+        }
+        XCTAssertEqual(j("com.gone.helper", "/nope", missing: true), .leftover); XCTAssertEqual(j("com.google.keystone.agent", "/bin/ls"), .choice)
+        XCTAssertEqual(j("me.sync", "/bin/bash", script: home + "/sync.sh"), .keep); XCTAssertEqual(j("com.what.ever", "/usr/local/bin/x"), .keep)
+        XCTAssertEqual(j("com.v.app.daemon", "/Library/PrivilegedHelperTools/x", all: true, apps: [("/Applications/V.app", "com.v.app")]), .keep)
+        XCTAssertEqual(j("com.v.app.login", "/usr/local/x", apps: [("/Applications/V.app", "com.v.app")]), .choice)
+    }
+    func testSimilarVideosNeedEveryFrameToMatch() {
+        func v(_ p: String, _ sec: Double, _ frames: [UInt64], w: Int = 1920) -> PhotoSet.Shot { .init(path: p, bytes: 1, width: w, height: w * 9 / 16, taken: Date(), seconds: sec, bits: frames.flatMap { [$0, 0, 0, 0] }) }
+        let sets = SimilarVideos.group([v("a", 10, [1, 2, 3]), v("small", 10.2, [1, 2, 7], w: 1280), v("other", 10.1, [1, 2, .max]), v("long", 12, [1, 2, 3])])
+        XCTAssertEqual(sets.map { $0.shots.map(\.path) }, [["a", "small"]])
     }
     func testStartupFindsBroken() throws {
         try fm.createDirectory(atPath: home + "/Library/LaunchAgents", withIntermediateDirectories: true)

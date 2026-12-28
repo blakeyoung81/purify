@@ -33,7 +33,6 @@ func treemap(_ values: [Double], in rect: CGRect) -> [CGRect] {
 
 struct MapView: View {
     @EnvironmentObject var m: Model
-    @State private var trail: [DirNode] = []
     @State private var hover: String?
 
     func tiles(_ n: DirNode) -> [MapTile] {
@@ -46,46 +45,67 @@ struct MapView: View {
 
     var body: some View {
         if let root = m.index?.root {
-            let node = trail.last ?? root, all = tiles(node)
+            let node = m.trail.last ?? root, all = tiles(node)
+            let items = all.compactMap { t in t.path.map { Model.Item(path: $0, title: t.name, detail: "", bytes: t.bytes, source: "Disk map") } }
             VStack(spacing: 0) {
-                PageHeader(title: "Disk map", detail: "Bigger tile, more space. Click a folder to go in, or right-click to reveal or choose it.")
-                HStack(spacing: 4) {
-                    Button("Home") { trail = [] }.buttonStyle(.link)
-                    ForEach(Array(trail.enumerated()), id: \.offset) { i, n in
-                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
-                        Button(n.name) { trail = Array(trail.prefix(i + 1)) }.buttonStyle(.link).lineLimit(1)
+                PageHeader(title: "Disk map", detail: "Bigger tile, more space. Click to look inside. Tick a tile to choose it for removal, or shift-click to choose several.")
+                HStack(spacing: 6) {
+                    crumb("Home", last: m.trail.isEmpty) { m.trail = [] }
+                    ForEach(Array(m.trail.enumerated()), id: \.offset) { i, n in
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Color.quiet.opacity(0.6))
+                        crumb(n.name, last: i == m.trail.count - 1) { m.trail = Array(m.trail.prefix(i + 1)) }
                     }
-                    Spacer(); Text("\(size(node.bytes)) in \(node.fileCount.formatted()) files").foregroundStyle(.secondary).monospacedDigit()
-                }.padding(.horizontal, 28).padding(.bottom, 10)
+                    Spacer(); Text("\(size(node.bytes)) in \(node.fileCount.formatted()) files").foregroundStyle(Color.quiet).monospacedDigit()
+                    if !m.trail.isEmpty { SelectAll(items: items) { m.allowed($0.path) }.padding(.leading, 8) }
+                }.font(.system(size: 13)).padding(.horizontal, Metric.gutter).padding(.bottom, 14)
                 GeometryReader { g in
                     let rects = treemap(all.map { Double($0.bytes) }, in: CGRect(origin: .zero, size: g.size))
                     ZStack(alignment: .topLeading) {
-                        ForEach(Array(zip(all, rects).enumerated()), id: \.element.0.id) { i, pair in tile(pair.0, pair.1, i, node.bytes) }
+                        ForEach(Array(zip(all, rects).enumerated()), id: \.element.0.id) { i, pair in tile(pair.0, pair.1, node.bytes, items) }
                     }
-                }.padding(.horizontal, 28).padding(.bottom, 24)
-            }.onChange(of: m.scannedAt) { trail = [] }
+                }.padding(.horizontal, Metric.gutter).padding(.bottom, m.chosen.isEmpty ? 32 : 92)
+            }
         }
     }
 
-    func tile(_ t: MapTile, _ r: CGRect, _ i: Int, _ total: Int64) -> some View {
+    @ViewBuilder func icon(_ t: MapTile) -> some View {
+        if t.node != nil || t.path == nil { Picture(name: t.name, size: 28) } else { Image(nsImage: NSWorkspace.shared.icon(forFile: t.path!)).resizable().frame(width: 28, height: 28) }
+    }
+    func crumb(_ name: String, last: Bool, _ go: @escaping () -> Void) -> some View {
+        Button(action: go) { Text(name).fontWeight(last ? .semibold : .regular).foregroundStyle(last ? Color.ink : .deep).lineLimit(1) }.buttonStyle(.plain).disabled(last)
+    }
+
+    func tile(_ t: MapTile, _ r: CGRect, _ total: Int64, _ items: [Model.Item]) -> some View {
         let share = Double(t.bytes) / Double(max(1, total)), picked = t.path.map(m.isPicked) ?? false
-        let fill = t.node == nil ? Color(light: 0x7C8F92, dark: 0x4A5B5E) : Color.strata[min(5, max(0, 5 - Int(share * 14)))]
-        return Button { if let n = t.node { trail.append(n) } else if let p = t.path { reveal(p) } } label: {
-            RoundedRectangle(cornerRadius: 6).fill(picked ? Color.buoy : fill).brightness(hover == t.id ? 0.08 : 0)
+        let item = items.first { $0.path == t.path }, why = t.path.flatMap { m.refusal($0) }, room = r.width > 76 && r.height > 54
+        // Tints of one colour, stronger for bigger shares, so the names stay the most readable thing here.
+        let fill = picked ? Color.buoy.opacity(0.28) : t.node == nil ? Color.soft : Color.deep.opacity(0.12 + min(0.3, share * 0.55))
+        return Button { if NSEvent.modifierFlags.contains(.shift), let item { m.tap(item, among: items) } else if let n = t.node { m.trail.append(n) } else if let p = t.path { reveal(p) } } label: {
+            RoundedRectangle(cornerRadius: min(10, min(r.width, r.height) / 5)).fill(fill)
+                .overlay { if hover == t.id { RoundedRectangle(cornerRadius: min(10, min(r.width, r.height) / 5)).strokeBorder(Color.deep, lineWidth: 1.5) } }
                 .overlay(alignment: .topLeading) {
-                    if r.width > 70 && r.height > 36 {
-                        VStack(alignment: .leading, spacing: 1) { Text(t.name).fontWeight(.medium).lineLimit(1).truncationMode(.tail); Bytes(value: t.bytes).font(.callout) }
-                            .foregroundStyle(.white).shadow(color: .black.opacity(0.4), radius: 1).padding(8)
+                    if room {
+                        VStack(alignment: .leading, spacing: 2) {
+                            if r.height > 84 { icon(t).padding(.bottom, 3) }
+                            Text(t.name).font(.system(size: 13, weight: .semibold)).padding(.trailing, r.height > 84 ? 0 : 22).foregroundStyle(Color.ink).lineLimit(1).truncationMode(.tail)
+                            Bytes(value: t.bytes).font(.system(size: 12)).foregroundStyle(Color.ink.opacity(0.7))
+                        }.padding(11)
                     }
-                }
+                }.contentShape(Rectangle())
         }
-        .buttonStyle(.plain).frame(width: max(0, r.width - 3), height: max(0, r.height - 3)).offset(x: r.minX, y: r.minY)
-        .onHover { hover = $0 ? t.id : nil }.help("\(t.name), \(size(t.bytes))").accessibilityLabel("\(t.name), \(size(t.bytes))")
+        .overlay(alignment: .topTrailing) {
+            if let item, room, why == nil || picked || hover == t.id {
+                if why == nil || picked { Toggle("Remove \(t.name)", isOn: m.binding(item, among: items)).toggleStyle(.tick).labelsHidden().padding(10).opacity(picked || hover == t.id ? 1 : 0.55) }
+                else { Image(systemName: "lock.fill").font(.system(size: 12)).foregroundStyle(Color.quiet).padding(11).help(why ?? "") }
+            }
+        }
+        .buttonStyle(.plain).frame(width: max(0, r.width - 5), height: max(0, r.height - 5)).offset(x: r.minX, y: r.minY)
+        .onHover { hover = $0 ? t.id : nil }.help(why.map { "\(t.name), \(size(t.bytes))\nCan't be removed whole. \($0)" } ?? "\(t.name), \(size(t.bytes))").accessibilityLabel("\(t.name), \(size(t.bytes))")
         .contextMenu {
             if let p = t.path {
                 Button("Show in Finder") { reveal(p) }
-                if let why = Guard.refusal(for: p, home: m.home) { Text("Can't be removed. \(why)") }
-                else { Button(picked ? "Don't remove" : "Choose for removal") { m.set(p, !picked, title: t.name, bytes: t.bytes, source: "Disk map") } }
+                if let why { Text("Can't be removed. \(why)") }
+                else { Button(picked ? "Don't remove" : "Choose for removal") { if let item { m.set(item, !picked) } } }
             }
         }
     }

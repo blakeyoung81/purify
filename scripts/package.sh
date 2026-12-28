@@ -5,7 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 swift build -c release --product Tidemark
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-swift scripts/make-icon.swift "$tmp/Tidemark.iconset"
+swiftc -parse-as-library Sources/Tidemark/Logo.swift scripts/make-icon.swift -o "$tmp/make-icon"
+"$tmp/make-icon" "$tmp/Tidemark.iconset"
 app="$tmp/Tidemark.app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 iconutil -c icns "$tmp/Tidemark.iconset" -o "$app/Contents/Resources/Tidemark.icns"
 cp .build/release/Tidemark "$app/Contents/MacOS/Tidemark"
@@ -19,8 +20,8 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>CFBundleExecutable</key><string>Tidemark</string>
 <key>CFBundleIconFile</key><string>Tidemark</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>2.0</string>
+<key>CFBundleVersion</key><string>2</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
 <key>NSHighResolutionCapable</key><true/>

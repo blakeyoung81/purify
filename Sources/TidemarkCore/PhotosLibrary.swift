@@ -29,7 +29,7 @@ public enum PhotosLibrary {
                 guard let image = thumbnail(a, side: 128), let bits = SimilarPhotos.fingerprint(image) else { return }
                 let size = PHAssetResource.assetResources(for: a).first.flatMap { $0.value(forKey: "fileSize") as? Int64 } ?? 0
                 looks.append(.init(bits: bits, aspect: Double(a.pixelWidth) / Double(max(1, a.pixelHeight)),
-                                   shot: .init(path: scheme + a.localIdentifier, bytes: size, width: a.pixelWidth, height: a.pixelHeight, taken: a.creationDate!)))
+                                   shot: .init(path: scheme + a.localIdentifier, bytes: size, width: a.pixelWidth, height: a.pixelHeight, taken: a.creationDate!, bits: [bits.0, bits.1, bits.2, bits.3])))
             }
         }
         return SimilarPhotos.group(looks)

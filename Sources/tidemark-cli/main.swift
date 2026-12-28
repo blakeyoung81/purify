@@ -24,9 +24,16 @@ print("suggested \(gb(items.filter(\.suggested).reduce(0) { $0 + $1.bytes }))")
 let big = timed("Big files") { BigFiles.find(index, home: home) }
 print("\(big.count) files  \(gb(big.reduce(0) { $0 + $1.bytes }))"); for f in big.prefix(12) { print("   \(gb(f.bytes)) \(f.path)") }
 let apps = timed("Apps") { Apps.scan(folders: appFolders, home: home, index: index, running: running) }
-for a in apps.prefix(8) { print("   \(gb(a.total)) \(a.name) app \(gb(a.bytes))") }
-let startup = Startup.scan(home: home, system: env["TIDEMARK_HOME"] == nil)
+for a in apps.prefix(8) {
+    print("   \(gb(a.total)) \(a.name) app \(gb(a.bytes))")
+    for p in a.parts.sorted(by: { $0.bytes > $1.bytes }).prefix(8) { print("        \(gb(p.bytes)) \(p.safety)\(p.canPick ? "" : " [listed only]") \(p.title): \(p.path.dropFirst(home.count + 1))") }
+}
+let startup = Startup.scan(home: home, system: env["TIDEMARK_HOME"] == nil, apps: Apps.bundles(in: appFolders))
 print("\n## Startup \(startup.count) items, broken: \(startup.filter(\.broken).map(\.label))")
+for s in startup { print("   \(s.advice) \(s.title) (\(s.label)): \(s.why)") }
+let videos = timed("Similar videos") { SimilarVideos.find(index, home: home) }
+print("\(videos.count) sets  \(gb(videos.reduce(0) { $0 + $1.extraBytes })), close enough to auto-select: \(videos.reduce(0) { $0 + $1.extras(.best).count })")
+for s in videos.prefix(6) { print("   " + s.shots.map { "\(($0.path as NSString).lastPathComponent) \($0.width)x\($0.height)" }.joined(separator: " | ")) }
 let photos = timed("Similar photos") { SimilarPhotos.find(index, home: home) }
 print("\(photos.count) sets  \(gb(photos.reduce(0) { $0 + $1.extraBytes }))")
 if CommandLine.arguments.contains("--duplicates") {
