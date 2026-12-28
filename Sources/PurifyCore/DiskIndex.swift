@@ -12,6 +12,15 @@ public final class DirNode {
     public internal(set) var bytes: Int64 = 0
     public internal(set) var fileCount: Int = 0
     public internal(set) var unreadable = false
+    /// The latest sign of use of any file directly in here, and of anything below. Seconds since 1970, 0 when there are no files.
+    var ownSeen: Int64 = 0, ownChanged: Int64 = 0, seen: Int64 = 0
+    public var active: Date? { seen > 0 ? Date(timeIntervalSince1970: TimeInterval(seen)) : nil }
+    /// When anything in here was last changed, leaving out hidden folders and the ones named.
+    func changed(without skip: Set<String>) -> Date? {
+        var latest: Int64 = 0, stack = [self]
+        while let n = stack.popLast() { latest = max(latest, n.ownChanged); stack += n.children.filter { !$0.name.hasPrefix(".") && !skip.contains($0.name) } }
+        return latest > 0 ? Date(timeIntervalSince1970: TimeInterval(latest)) : nil
+    }
 
     init(name: String, parent: DirNode?) {
         self.name = name
@@ -78,7 +87,7 @@ public final class DiskIndex {
     public static func scan(_ rootPath: String, cancel: CancelFlag = CancelFlag(),
                             progress: ((ScanProgress) -> Void)? = nil) -> DiskIndex {
         let started = Date()
-        _ = cb_never_download()
+        _ = cb_never_download(); _ = cb_leave_dates_alone()
         let index = DiskIndex(rootPath: rootPath)
         let work = WorkStack(first: (index.root, rootPath))
         let shared = NSLock()
@@ -104,6 +113,7 @@ public final class DiskIndex {
                 if !visitor.files.isEmpty { node.files = visitor.files.map { $0 } }
                 node.ownBytes = visitor.bytes
                 node.fileCount = visitor.count
+                node.ownSeen = visitor.seen; node.ownChanged = visitor.changed
                 cloud += visitor.cloudDirs
                 linked.append(contentsOf: visitor.linked)
                 found.append(contentsOf: visitor.files)
@@ -144,7 +154,8 @@ public final class DiskIndex {
         while i < order.count { order.append(contentsOf: order[i].children); i += 1 }
         for node in order.reversed() {
             node.bytes = node.ownBytes
-            for c in node.children { node.bytes += c.bytes; node.fileCount += c.fileCount }
+            node.seen = node.ownSeen
+            for c in node.children { node.bytes += c.bytes; node.fileCount += c.fileCount; node.seen = max(node.seen, c.seen) }
             node.children.sort { $0.bytes > $1.bytes }
         }
     }
@@ -170,12 +181,15 @@ private final class Visitor {
     var bytes: Int64 = 0
     var count = 0
     var cloudDirs = 0
+    var seen: Int64 = 0, changed: Int64 = 0
+    /// Files dated in the future say nothing about use.
+    let limit = Int64(Date().timeIntervalSince1970) + 3600
 
     func begin(_ node: DirNode) {
         self.node = node
         dirs.removeAll(keepingCapacity: true); files.removeAll(keepingCapacity: true)
         linked.removeAll(keepingCapacity: true)
-        bytes = 0; count = 0; cloudDirs = 0
+        bytes = 0; count = 0; cloudDirs = 0; seen = 0; changed = 0
     }
 
     func visit(_ e: cb_entry) {
@@ -183,11 +197,15 @@ private final class Visitor {
             // Other volumes (a connected iPhone, disk images, network drives) are not this disk.
             if e.mountpoint != 0 { return }
             if e.flags & 0x4000_0000 != 0 { cloudDirs += 1; return }
+            if e.seen > seen, e.seen < limit { seen = e.seen }
             dirs.append(DirNode(name: String(cString: e.name), parent: node))
             return
         }
         count += 1
         guard e.objtype == 1 else { return }
+        if e.seen > seen || e.mtime > changed, strcmp(e.name, ".DS_Store") != 0 {   // Finder writes that one just by looking
+            if e.seen < limit { seen = max(seen, e.seen) }; if e.mtime < limit { changed = max(changed, e.mtime) }
+        }
         if e.linkcount > 1 { linked.append((node, e.fileid, e.allocsize)) } else { bytes += e.allocsize }
         let big = max(e.allocsize, e.datalength)
         guard big >= DiskIndex.imageAt else { return }

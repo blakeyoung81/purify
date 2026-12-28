@@ -128,7 +128,7 @@ public struct Refusal: Identifiable, Sendable {
     public let reason: String
 }
 
-/// The only code in Purify that changes files. Everything goes to the Trash first, with a receipt.
+/// The only code in Purify that removes files. Everything goes to the Trash first, with a receipt. Burning goes one step further and deletes it from there.
 public final class Remover {
     public typealias Trash = (URL) throws -> URL
     let home: String
@@ -137,6 +137,8 @@ public final class Remover {
     /// Last check before each move: returns a reason to leave the item alone.
     public var hold: (Pick) -> String? = { _ in nil }
     public private(set) var history: [Cleanup] = []
+    /// One change at a time, because updates and burning work in the background.
+    private let turn = NSRecursiveLock()
 
     public init(home: String, historyFile: URL, trash: Trash? = nil) {
         self.home = home; self.historyFile = historyFile
@@ -150,6 +152,8 @@ public final class Remover {
     }
 
     public func moveToTrash(_ picks: [Pick]) throws -> (done: Cleanup, refused: [Refusal]) {
+        turn.lock(); defer { turn.unlock() }
+        let hold = hold
         var refused: [Refusal] = []
         var cleanup = Cleanup(date: Date(), receipts: [])
         // Prove the receipt can be written before touching anything. A full disk fails here, harmlessly.
@@ -171,6 +175,16 @@ public final class Remover {
         }
         if cleanup.receipts.isEmpty { history.removeFirst(); try save() }
         return (cleanup, refused)
+    }
+
+    /// Permanent. Moves the items to the Trash with every check above, then deletes exactly those from it. Nothing else in the Trash is touched.
+    /// What can't be deleted stays in the Trash, where it can still be put back.
+    public func burn(_ picks: [Pick]) throws -> (done: Cleanup, refused: [Refusal]) {
+        turn.lock(); defer { turn.unlock() }
+        let moved = try moveToTrash(picks)
+        guard !moved.done.receipts.isEmpty else { return moved }
+        let stuck = deleteForGood(moved.done.id).map { Refusal(path: $0.path, reason: "It is in the Trash, but could not be deleted from there. " + $0.reason) }
+        return (history.first { $0.id == moved.done.id } ?? moved.done, moved.refused + stuck)
     }
 
     public func putBack(_ cleanupID: UUID, only receiptID: UUID? = nil) -> [Refusal] {
@@ -198,6 +212,7 @@ public final class Remover {
 
     /// Notices items that left the Trash some other way.
     public func recheck() {
+        turn.lock(); defer { turn.unlock() }
         for c in history.indices { for i in history[c].receipts.indices where history[c].receipts[i].state == .inTrash {
             let r = history[c].receipts[i], now = Fingerprint(r.trashed)
             if now?.inode != r.fingerprint.inode, FileManager.default.isReadableFile(atPath: (r.trashed as NSString).deletingLastPathComponent) { history[c].receipts[i].state = .missing }
@@ -221,6 +236,7 @@ public final class Remover {
     }
 
     private func update(_ id: UUID, _ only: UUID?, _ act: (inout Receipt) -> String?) -> [Refusal] {
+        turn.lock(); defer { turn.unlock() }
         guard let c = history.firstIndex(where: { $0.id == id }) else { return [] }
         var out: [Refusal] = []
         for i in history[c].receipts.indices where history[c].receipts[i].state == .inTrash && (only == nil || history[c].receipts[i].id == only) {

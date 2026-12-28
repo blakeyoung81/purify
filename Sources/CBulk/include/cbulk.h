@@ -10,6 +10,7 @@ typedef struct {
     int32_t  dev;
     uint64_t fileid;
     int64_t  mtime;
+    int64_t  seen;        // files: when last changed or read, as far as macOS wrote it down. Folders: when made
     uint32_t flags;       // st_flags
     uint32_t mode;        // permission bits
     uint32_t linkcount;
@@ -22,6 +23,8 @@ typedef void (*cb_visit)(const cb_entry *entry, void *ctx);
 
 /// Stops this process from ever pulling iCloud-only files or folders down to the disk just by looking at them.
 int cb_never_download(void);
+/// Stops macOS from noting this process's own reads as use of a file, so a scan never makes old things look recent.
+int cb_leave_dates_alone(void);
 
 /// Lists one directory with getattrlistbulk. Returns 0, or errno.
 int cb_list(const char *path, cb_visit visit, void *ctx);

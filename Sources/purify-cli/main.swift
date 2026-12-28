@@ -52,8 +52,9 @@ let running = RunningApps.current()
 let junk = timed("Junk") { JunkScanner(home: home, index: index, running: running, installedBundleIDs: Set(Apps.bundles(in: appFolders).map(\.id))).scan() }
 for g in junk {
     print("\(gb(g.bytes)) \(g.title)")
-    for i in g.items.prefix(14) { print("   \(gb(i.bytes)) \(i.safety) \(i.suggested ? "[suggested]" : "")\(i.runningApp.map { "[open: \($0)]" } ?? "") \(i.title)") }
+    for i in g.items.prefix(14) { print("   \(gb(i.bytes)) \(i.advice.level) \(i.active.map { Advice.span(-$0.timeIntervalSinceNow / 86400) } ?? "-") \(i.safety) \(i.suggested ? "[suggested]" : "")\(i.runningApp.map { "[open: \($0)]" } ?? "") \(i.title) | \(i.why.prefix(60))") }
 }
+if CommandLine.arguments.contains("--junk") { exit(0) }
 let items = junk.flatMap(\.items)
 print("suggested \(gb(items.filter(\.suggested).reduce(0) { $0 + $1.bytes }))")
 let big = timed("Big files") { BigFiles.find(index, home: home) }

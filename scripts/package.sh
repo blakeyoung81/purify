@@ -1,6 +1,8 @@
 #!/bin/bash
 # Builds Purify.app in this folder. Installs nothing and sends nothing anywhere.
-# Set SIGN_AS to a signing identity to keep macOS permissions across rebuilds; the default is a local, unnamed signature.
+# macOS ties Full Disk Access to the signature. With a signing certificate the access lasts through every new build.
+# The first Developer ID or Apple Development certificate in your keychain is used, or the one named in SIGN_AS. Without any, the app gets a
+# local, unnamed signature, and macOS asks again after each build.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 swift build -c release --product Purify
@@ -20,8 +22,8 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>CFBundleExecutable</key><string>Purify</string>
 <key>CFBundleIconFile</key><string>Purify</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>4.2</string>
-<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleShortVersionString</key><string>4.3</string>
+<key>CFBundleVersion</key><string>7</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -31,7 +33,10 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>NSPhotoLibraryUsageDescription</key><string>Purify compares photos taken close together to find near-identical shots. Nothing leaves this Mac.</string>
 </dict></plist>
 P
-codesign --force --sign "${SIGN_AS:--}" "$app"
+known=$(security find-identity -v -p codesigning 2>/dev/null || true)
+sign=${SIGN_AS:-$(awk '/"Developer ID Application/{d=d?d:$2} /"Apple Development/{a=a?a:$2} END{print d?d:a}' <<< "$known")}
+codesign --force --sign "${sign:--}" "$app"
+[ -n "$sign" ] && echo "Signed with your certificate, so macOS keeps its permissions for later builds." || echo "Signed without a certificate, so macOS asks for Full Disk Access again after every build."
 codesign --verify --strict "$app"
 [ -e Purify.app ] && { [ "$(defaults read "$PWD/Purify.app/Contents/Info" CFBundleIdentifier)" = local.purify.app ] || { echo "Purify.app here is something else, so it was left alone."; exit 1; }; rm -rf Purify.app; }
 mv "$app" Purify.app

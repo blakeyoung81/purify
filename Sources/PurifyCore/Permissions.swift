@@ -78,3 +78,13 @@ public enum Signer {
         return name.replacingOccurrences(of: #" \([A-Z0-9]{10}\)$"#, with: "", options: .regularExpression)
     }
 }
+
+public enum FullAccess {
+    /// Whether macOS lets this app read everything. macOS has no question for it, so a file that only opens with the permission is tried.
+    public static func isOn(home: String = NSHomeDirectory()) -> Bool {
+        let f = open(home + "/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY | O_CLOEXEC)
+        guard f >= 0 else { return false }
+        close(f); return true
+    }
+    public static let settings = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles")!
+}

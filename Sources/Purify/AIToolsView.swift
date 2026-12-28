@@ -6,6 +6,7 @@ struct AIToolsView: View {
     @State private var tool = ""
     @State private var oldest = false
     @State private var search = ""
+    @State private var sieve = Sieve()
     var body: some View {
         let shown = m.ai.filter { tool.isEmpty || $0.name == tool }
         VStack(spacing: 0) {
@@ -20,6 +21,7 @@ struct AIToolsView: View {
                 Choice(options: [("All", "")] + m.ai.map { ($0.name, $0.name) }, pick: $tool); Spacer(minLength: 0)
                 Choice(options: [("Largest", false), ("Oldest", true)], pick: $oldest)
             }.padding(.leading, Metric.gutter - 11).padding(.trailing, Metric.gutter).padding(.bottom, 8)
+            HStack(spacing: 14) { SieveBar(sieve: $sieve); if !sieve.isOpen { let l = shown.flatMap { t in t.items.map { m.item($0, of: t) } }.filter { sieve.keeps($0.total, $0.active) }; Matches(count: l.count, bytes: l.reduce(0) { $0 + $1.total }) }; Spacer(minLength: 0) }.padding(.horizontal, Metric.gutter).padding(.bottom, 10)
             if m.ai.isEmpty { Empty(symbol: Screen.ai.symbol, title: "No AI tools found", detail: "Purify looks for Claude Code, Codex, Gemini, Antigravity, opencode, Ollama, LM Studio and Hugging Face.") } else {
                 Page { ForEach(shown) { t in section(t) } }
             }
@@ -28,8 +30,8 @@ struct AIToolsView: View {
     func pick(_ days: Double) { for i in m.oldTalks(days) where m.allowed(i.path) { m.set(i, true) } }
 
     @ViewBuilder func section(_ t: AITool) -> some View {
-        let keep = t.items.filter { $0.kind != .conversation && search.isEmpty }.map { m.item($0, of: t) }
-        let talks = t.items.filter { $0.kind == .conversation && (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || $0.why.localizedCaseInsensitiveContains(search)) }
+        let keep = t.items.filter { $0.kind != .conversation && search.isEmpty }.map { m.item($0, of: t) }.filter { sieve.keeps($0.total, $0.active) }.sorted { oldest ? ($0.active ?? .distantFuture) < ($1.active ?? .distantFuture) : false }
+        let talks = t.items.filter { $0.kind == .conversation && sieve.keeps($0.total, $0.modified) && (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || $0.why.localizedCaseInsensitiveContains(search)) }
             .sorted { oldest ? ($0.modified ?? .distantPast) < ($1.modified ?? .distantPast) : $0.total > $1.total }
         let items = talks.map { m.item($0, of: t) }
         if !keep.isEmpty {
@@ -40,24 +42,23 @@ struct AIToolsView: View {
             GroupTitle(title: "\(t.name) conversations", detail: "Check these before you remove them.") { HStack(spacing: 14) { SelectAll(items: items); Bytes(value: items.reduce(0) { $0 + $1.total }) } }
             ForEach(Array(zip(talks, items)), id: \.0.path) { a, i in ItemRow(item: i, among: items, date: a.modified, brief: true) }
         }
-        if t.small.count > 0, search.isEmpty { Text("\(plural(t.small.count, "smaller conversation")), \(size(t.small.bytes)) together, not listed.").font(.system(size: 12)).foregroundStyle(Color.quiet).padding(.horizontal, Metric.row).padding(.vertical, 10) }
+        if t.small.count > 0, search.isEmpty, sieve.isOpen { Text("\(plural(t.small.count, "smaller conversation")), \(size(t.small.bytes)) together, not listed.").font(.system(size: 12)).foregroundStyle(Color.quiet).padding(.horizontal, Metric.row).padding(.vertical, 10) }
     }
 }
 
 struct DownloadsView: View {
     @EnvironmentObject var m: Model
-    @State private var age = 0.0
+    @State private var sieve = Sieve()
     @State private var search = ""
     var body: some View {
-        let limit = Date().addingTimeInterval(-age * 86400)
-        let shown = m.downloads.filter { (age == 0 || $0.added < limit) && (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || ($0.site ?? "").localizedCaseInsensitiveContains(search)) }
+        let shown = m.downloads.filter { sieve.keeps($0.bytes, $0.added) && (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || ($0.site ?? "").localizedCaseInsensitiveContains(search)) }
         let groups = Dictionary(grouping: shown, by: \.from).map { (from: $0.key, list: $0.value, bytes: $0.value.reduce(0) { $0 + $1.bytes }) }.sorted { $0.bytes > $1.bytes }
         VStack(spacing: 0) {
             PageHeader(title: "Downloads", detail: "Everything in your Downloads folder, by the app that saved it and when it arrived.") { SearchField(prompt: "Search name or website", text: $search) }
             HStack(spacing: 14) {
-                Choice(options: [("Any time", 0), ("Over a month ago", 30), ("Over six months ago", 180)], pick: $age); Spacer(minLength: 0)
+                SieveBar(sieve: $sieve, ageWord: "Here"); if !sieve.isOpen { Matches(count: shown.count, bytes: shown.reduce(0) { $0 + $1.bytes }) }; Spacer(minLength: 0)
                 SelectAll(items: shown.map { m.item($0) })
-            }.padding(.leading, Metric.gutter - 11).padding(.trailing, Metric.gutter).padding(.bottom, 8)
+            }.padding(.horizontal, Metric.gutter).padding(.bottom, 10)
             if shown.isEmpty { Empty(symbol: Screen.downloads.symbol, title: "Nothing here", detail: "No downloads match.") } else {
                 Page {
                     ForEach(groups, id: \.from) { g in
@@ -148,8 +149,8 @@ struct PermissionsView: View {
                     }
                 }
             } else if m.permissionsRead {
-                Empty(symbol: "lock.fill", title: "macOS keeps this list private", detail: "Turn on Full Disk Access for Purify to see which apps can use your camera, screen and files. Then open Purify again.",
-                      action: ("Open System Settings", { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles")!) }))
+                Empty(symbol: "lock.fill", title: "macOS keeps this list private", detail: "Turn on Full Disk Access for Purify to see which apps can use your camera, screen and files.",
+                      action: ("Turn it on", { Access.shared.openSettings() }))
             } else { Working(title: "Reading permissions") }
         }.task { await m.readPermissions() }
     }

@@ -45,7 +45,7 @@ import PurifyCore
         }
         for s in Section.allCases.dropLast() { m.go(s); await shot("c-\(s.rawValue.replacingOccurrences(of: " ", with: "-"))") }
         do {
-            for (n, s) in Screen.allCases.enumerated() { m.screen = s; if s == .speed { try? await Task.sleep(for: .seconds(2)) }; await shot("\(n + 1)-\(s.rawValue.replacingOccurrences(of: " ", with: "-"))") }
+            for (n, s) in Screen.allCases.enumerated() { m.screen = s; if s == .speed || s == .overview { try? await Task.sleep(for: .seconds(s == .overview ? 5 : 2)) }; await shot("\(n + 1)-\(s.rawValue.replacingOccurrences(of: " ", with: "-"))") }
         }
         // Further into the map, where app folders and unknown names are.
         m.screen = .map
@@ -71,7 +71,7 @@ import PurifyCore
                     if let t = both.tiffRepresentation { try? NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/burn-\(p).png")) }
                 }
                 w.makeKeyAndOrderFront(nil)
-                Burner.shared.burn("review", tint: .junk) { true }
+                await Burner.shared.burn("review", tint: .junk) { true }
                 let lit = Burner.shared.fire != nil
                 try? await Task.sleep(for: .seconds(Burner.length + 0.4))
                 print("reduce motion: \(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion), live burn: \(lit), frames: \(Burner.shared.drawn), out: \(Burner.shared.fire == nil)")
@@ -79,6 +79,19 @@ import PurifyCore
             m.reviewing = false; m.screen = .history; await shot("history")
             if let c = m.history.first { m.putBack(c) }
             print("put back:", m.history.first?.receipts.allSatisfy { $0.state == .putBack } ?? false, "notice:", m.notice ?? "none")
+            // Burning for good, on sample files: gone from their place and from the sample Trash, with everything else in there untouched.
+            let other = m.home + "/.Trash/keep-me.txt"; try? FileManager.default.createDirectory(atPath: m.home + "/.Trash", withIntermediateDirectories: true); FileManager.default.createFile(atPath: other, contents: Data("x".utf8))
+            await m.scan(); m.pickSuggested(); let paths = m.chosen.map(\.path); m.screen = .junk; m.reviewing = true; let went = await m.burnChosen(); await shot("burned"); m.reviewing = false
+            print("burned:", went, "still in place:", paths.filter { FileManager.default.fileExists(atPath: $0) }.count, "of", paths.count, "left in the Trash:", (try? FileManager.default.contentsOfDirectory(atPath: m.home + "/.Trash")) ?? [], "states:", Set(m.history.first?.receipts.map(\.state.rawValue) ?? []))
+            m.screen = .history; await shot("history-burned")
+            for (n, s) in [Access.Step.ask, .drag, .ready].enumerated() {
+                let v = NSHostingView(rootView: SetupView(step: s).background(Color(Screen.permissions.hues.dark))); v.frame = NSRect(x: 0, y: 0, width: 960, height: 640); v.appearance = NSAppearance(named: .darkAqua)
+                let k = NSWindow(contentRect: NSRect(x: -4000, y: 0, width: 960, height: 640), styleMask: .borderless, backing: .buffered, defer: false); k.isReleasedWhenClosed = false; k.contentView = v; k.alphaValue = 0; k.orderFront(nil); try? await Task.sleep(for: .seconds(1))
+                if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: rep); try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/setup-\(n + 1).png")) }
+                k.close()
+            }
+            let d = NSHostingView(rootView: DragCard()); d.frame = NSRect(x: 0, y: 0, width: 460, height: 124); let k = NSWindow(contentRect: NSRect(x: -4000, y: 0, width: 460, height: 124), styleMask: .borderless, backing: .buffered, defer: false); k.isReleasedWhenClosed = false; k.contentView = d; k.alphaValue = 0; k.orderFront(nil); try? await Task.sleep(for: .seconds(1))
+            if let rep = d.bitmapImageRepForCachingDisplay(in: d.bounds) { d.cacheDisplay(in: d.bounds, to: rep); try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/setup-card.png")) }
         }
         if let i = m.junk.first?.items.first {
             let q = Question(m.item(i), home: m.home), card = NSWindow(contentRect: NSRect(x: -4000, y: 0, width: 332, height: 300), styleMask: .borderless, backing: .buffered, defer: false)

@@ -9,7 +9,7 @@ enum Screen: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var symbol: String {
         switch self {
-        case .overview: "water.waves"
+        case .overview: "tray.full.fill"
         case .smart: "wand.and.stars"
         case .junk: "sparkles"
         case .ai: "bubble.left.and.text.bubble.right.fill"
@@ -74,6 +74,7 @@ enum Phase: Equatable { case idle, working(String), ready }
     @Published var index: DiskIndex?
     @Published var junk: [JunkGroup] = []
     @Published var big: [FileRecord] = []
+    private var opened: [String: Date] = [:]
     @Published var apps: [AppInfo]?
     @Published var startup: [StartupItem] = []
     @Published var health: [HealthCheck] = []
@@ -104,9 +105,13 @@ enum Phase: Equatable { case idle, working(String), ready }
     @Published var scannedAt: Date?
     @Published private(set) var picks: [String: Pick] = [:]
     @Published var history: [Cleanup] = []
+    /// Chosen things that can't be made or downloaded again.
+    private(set) var careful: Set<String> = []
     @Published var reviewing = false { didSet { if !reviewing { lastResult = nil } } }
     @Published var lastResult: (done: Cleanup, refused: [Refusal])?
     @Published var notice: String?
+    /// Files are being deleted for good right now.
+    @Published private(set) var burning = false
 
     let home: String
     let appFolders: [String]
@@ -168,6 +173,8 @@ enum Phase: Equatable { case idle, working(String), ready }
         guard !flag.isCancelled else { return }
         clouds = await Task.detached { Clouds.scan(home: home, index: index) }.value; trash = await Task.detached { Remover.trash(home) }.value
         UserDefaults.standard.set(index.root.fileCount, forKey: "files" + (sample ? "Sample" : ""))
+        let large = r.1.prefix(600).map(\.path)
+        opened = await Task.detached { Dictionary(large.compactMap { p in Use.opened(p).map { (p, $0) } }, uniquingKeysWith: { a, _ in a }) }.value
         self.index = index; (junk, big, startup, health) = r; (ai, downloads, cloud, grew, snapshots) = more
         cloudUnsure = CloudCopies.unconfirmed(home: home, index: index, known: cloud)
         space = DiskSpace.now(home); scannedAt = Date(); phase = .ready
@@ -356,6 +363,9 @@ enum Phase: Equatable { case idle, working(String), ready }
         var also: [AppPart] = []
         /// Why it can't be chosen now, when that is about the item and not its path.
         var busy: String?
+        /// The last sign of use, and whether the thing gets safer the longer there is none.
+        var active: Date?, ages = false
+        var advice: Advice? { safety.map { .of($0, ages: ages, active: active) } }
         var total: Int64 { bytes + also.reduce(0) { $0 + $1.bytes } }
     }
     /// The chosen path that includes this one: itself, or a folder around it.
@@ -372,6 +382,7 @@ enum Phase: Equatable { case idle, working(String), ready }
         else { while let c = cover(path) { picks[c] = nil } }
     }
     func set(_ i: Item, _ on: Bool) {
+        if i.safety == nil || i.safety == .review { careful.insert(i.path) }
         set(i.path, on, title: i.title, bytes: i.bytes, source: i.source)
         for p in i.also { set(p.path, on, title: i.title, bytes: p.bytes, source: i.source) }
     }
@@ -390,7 +401,7 @@ enum Phase: Equatable { case idle, working(String), ready }
     func allowed(_ path: String) -> Bool { refusal(path) == nil }
     /// Why something can't be chosen right now, in plain words.
     func refusal(_ path: String) -> String? { keptReason(path) ?? Guard.refusal(for: path, home: home) ?? running.using(path).map { "\($0) is open. Quit it first." } }
-    func clearPicks() { picks = [:] }
+    func clearPicks() { picks = [:]; careful = [] }
 
     /// Ticks the extras of every set by one rule. The rule leaves one copy in each.
     func selectExtras(_ rule: KeepRule) {
@@ -422,7 +433,7 @@ enum Phase: Equatable { case idle, working(String), ready }
         if photos == nil, !flag.isCancelled { await findPhotos() }
         await shield
     }
-    func item(_ i: JunkItem) -> Item { Item(path: i.path, title: i.title, detail: i.why, bytes: i.bytes, source: Screen.junk.rawValue, safety: i.safety) }
+    func item(_ i: JunkItem) -> Item { Item(path: i.path, title: i.title, detail: i.why, bytes: i.bytes, source: Screen.junk.rawValue, safety: i.safety, active: i.active, ages: i.ages) }
     func item(_ p: AppPart, of a: AppInfo) -> Item { Item(path: p.path, title: "\(a.name): \(p.title.prefix(1).lowercased() + p.title.dropFirst())", detail: p.why, bytes: p.bytes, source: Screen.apps.rawValue, safety: p.safety) }
     /// One entry per kind. An app can keep a dozen small caches of the same sort.
     func items(_ parts: [AppPart], of a: AppInfo) -> [Item] {
@@ -433,16 +444,18 @@ enum Phase: Equatable { case idle, working(String), ready }
         return out.sorted { ($0.safety ?? .review, -$0.total) < ($1.safety ?? .review, -$1.total) }
     }
     func item(_ i: AIItem, of t: AITool) -> Item {
-        Item(path: i.path, title: i.kind == .conversation ? i.title : "\(t.name): \(i.kind == .model ? i.title : i.title.prefix(1).lowercased() + i.title.dropFirst())", detail: i.why, bytes: i.bytes, source: Screen.ai.rawValue, safety: i.safety, also: i.also, busy: i.busy)
+        Item(path: i.path, title: i.kind == .conversation ? i.title : "\(t.name): \(i.kind == .model ? i.title : i.title.prefix(1).lowercased() + i.title.dropFirst())", detail: i.why, bytes: i.bytes, source: Screen.ai.rawValue, safety: i.safety, also: i.also, busy: i.busy, active: i.kind == .conversation ? i.modified : used(i.path))
     }
-    func item(_ d: Download) -> Item { Item(path: d.path, title: d.name, detail: "", bytes: d.bytes, source: Screen.downloads.rawValue, safety: .review) }
+    /// The last sign of use of a file or folder.
+    func used(_ path: String) -> Date? { index?.node(at: path)?.active ?? Use.of(path) }
+    func item(_ d: Download) -> Item { Item(path: d.path, title: d.name, detail: "", bytes: d.bytes, source: Screen.downloads.rawValue, safety: .review, active: d.added) }
     func oldTalks(_ days: Double) -> [Item] {
         let limit = Date().addingTimeInterval(-days * 86400)
         return ai.flatMap { t in t.items.filter { $0.kind == .conversation && $0.busy == nil && ($0.modified ?? .distantFuture) < limit }.map { item($0, of: t) } }
     }
     func oldDownloads(_ days: Double) -> [Item] { let limit = Date().addingTimeInterval(-days * 86400); return downloads.filter { $0.added < limit }.map { item($0) } }
     private func recreated(_ s: Safety) -> [(item: Item, app: String?, blocker: String?)] {
-        let j = junk.flatMap(\.items).filter { $0.safety == s }
+        let j = junk.flatMap { g in g.items.filter { $0.safety == s && (g.id != "projects" || $0.advice.level == .safe) } }   // packages of projects in use are left out
         let seen = Set(j.map(\.path))
         let parts = (apps ?? []).flatMap { a in items(a.cleanable.filter { $0.safety == s && !seen.contains($0.path) }, of: a).filter { $0.total >= 1_000_000 }.map { ($0, Optional(a.path), isOpen(a) ? a.name : nil) } }
         let tools = ai.flatMap { t in t.items.filter { $0.safety == s && $0.total >= 1_000_000 }.map { (item($0, of: t), String?.none, running.using($0.path)) } }
@@ -457,9 +470,11 @@ enum Phase: Equatable { case idle, working(String), ready }
     }
     var untouched: [Item] {
         let year = Date().addingTimeInterval(-365 * 86400), installers = Set(junk.first { $0.id == "installers" }?.items.map(\.path) ?? [])
-        return big.filter { $0.modified < year && !installers.contains($0.path) && !isKept($0.path) }.prefix(12).map { item($0) }
+        return big.filter { lastUse($0) < year && !installers.contains($0.path) && !isKept($0.path) }.prefix(12).map { item($0) }
     }
-    func item(_ f: FileRecord) -> Item { Item(path: f.path, title: f.name, detail: "\(shortPath(f.dir.path, home: home)), last changed \(f.modified.formatted(.dateTime.year().month()))", bytes: f.bytes, source: Screen.big.rawValue) }
+    func item(_ f: FileRecord) -> Item { Item(path: f.path, title: f.name, detail: "\(shortPath(f.dir.path, home: home)), last used \(lastUse(f).formatted(.dateTime.year().month()))", bytes: f.bytes, source: Screen.big.rawValue, active: lastUse(f)) }
+    /// When a big file was last opened or changed, whichever is later.
+    func lastUse(_ f: FileRecord) -> Date { max(f.modified, opened[f.path] ?? .distantPast) }
     var unusedApps: [AppInfo] { (apps ?? []).filter { a in a.lastUsed.map { $0 < Date().addingTimeInterval(-182 * 86400) } ?? false }.prefix(8).map { $0 } }
     func isOpen(_ a: AppInfo) -> Bool { running.ids[a.bundleID.lowercased()] != nil }
     /// The open app that is using a cache. Follows apps as they open and quit.
@@ -470,7 +485,8 @@ enum Phase: Equatable { case idle, working(String), ready }
     var chosen: [Pick] { Pick.withoutOverlap(Array(picks.values)).sorted { $0.bytes > $1.bytes } }
     var chosenBytes: Int64 { chosen.reduce(0) { $0 + $1.bytes } }
 
-    var suggested: [JunkItem] { junk.flatMap(\.items).filter { $0.safety == .rebuilds && blocker($0) == nil && allowed($0.path) } }
+    /// What the lists call safe: it rebuilds itself, or it downloads again and nothing has used it for months.
+    var suggested: [JunkItem] { junk.flatMap(\.items).filter { $0.advice.level == .safe && blocker($0) == nil && allowed($0.path) } }
     var suggestedBytes: Int64 { suggested.reduce(0) { $0 + $1.bytes } }
     func pickSuggested() { for i in suggested { set(i.path, true, title: i.title, bytes: i.bytes, source: Screen.junk.rawValue) } }
 
@@ -485,27 +501,49 @@ enum Phase: Equatable { case idle, working(String), ready }
     // MARK: removing
 
     func moveChosenToTrash() {
+        guard !burning else { return }
+        guardRemovals()
         do {
-            let running = RunningApps.current(), kept = kept, covered = Set(chosen.map(\.path))
-            func goes(_ path: String) -> Bool { covered.contains(path) || covered.contains { path.hasPrefix($0 + "/") } }
-            var setOf: [String: DuplicateSet] = [:]
-            for s in duplicates ?? [] { for c in s.copies { setOf[c.path] = s } }
-            remover.hold = { p in
-                if kept.contains(where: { p.path == $0 || p.path.hasPrefix($0 + "/") || $0.hasPrefix(p.path + "/") }) { return "You asked Purify to leave this alone." }
-                if let app = running.using(p.path) { return "\(app) is open. Quit it first." }
-                if let s = setOf[p.path],
-                   !s.copies.contains(where: { !goes($0.path) && Fingerprint($0.path)?.size == s.length }) { return "The copy you meant to keep is gone or changed, so this one stays." }
-                return nil
-            }
             let r = try remover.moveToTrash(chosen)
-            lastResult = r
-            let gone = Set(r.done.receipts.map(\.original))
-            forget(gone)
-        } catch { notice = "Nothing was moved. Purify could not save its record of the cleanup first, which usually means the disk is completely full. Empty the Trash in Finder, then try again." }
+            lastResult = r; forget(Set(r.done.receipts.map(\.original)))
+        } catch { notice = Self.noRecord }
         refresh()
     }
+    /// Permanent. Only called after the person confirmed it. Says whether anything went.
+    func burnChosen() async -> Bool {
+        guard !burning else { return false }
+        burning = true; defer { burning = false }
+        guardRemovals()
+        let remover = remover, list = chosen
+        do {
+            let r = try await Task.detached { try remover.burn(list) }.value
+            lastResult = r; forget(Set(r.done.receipts.map(\.original))); refresh()
+            return r.done.receipts.contains { $0.state == .deleted }
+        } catch { notice = Self.noRecord; refresh(); return false }
+    }
+    private static let noRecord = "Nothing was removed. Purify could not save its record of the cleanup first, which usually means the disk is completely full. Empty the Trash in Finder, then try again."
+    /// The last checks before each item goes.
+    private func guardRemovals() {
+        let running = RunningApps.current(), kept = kept, covered = Set(chosen.map(\.path))
+        func goes(_ path: String) -> Bool { covered.contains(path) || covered.contains { path.hasPrefix($0 + "/") } }
+        var setOf: [String: DuplicateSet] = [:]
+        for s in duplicates ?? [] { for c in s.copies { setOf[c.path] = s } }
+        remover.hold = { p in
+            if kept.contains(where: { p.path == $0 || p.path.hasPrefix($0 + "/") || $0.hasPrefix(p.path + "/") }) { return "You asked Purify to leave this alone." }
+            if let app = running.using(p.path) { return "\(app) is open. Quit it first." }
+            if let s = setOf[p.path],
+               !s.copies.contains(where: { !goes($0.path) && Fingerprint($0.path)?.size == s.length }) { return "The copy you meant to keep is gone or changed, so this one stays." }
+            return nil
+        }
+    }
     func putBack(_ c: Cleanup) { report(remover.putBack(c.id), "put back") }
-    func deleteForGood(_ c: Cleanup) { report(remover.deleteForGood(c.id), "deleted") }
+    /// Permanent. Deletes what an earlier cleanup put in the Trash, and nothing else in there.
+    func burn(_ c: Cleanup) async -> Bool {
+        guard !burning else { return false }
+        burning = true; defer { burning = false }
+        let remover = remover; report(await Task.detached { remover.deleteForGood(c.id) }.value, "deleted")
+        return history.first { $0.id == c.id }?.receipts.contains { $0.state == .deleted } ?? false
+    }
     private func report(_ r: [Refusal], _ verb: String) {
         if let f = r.first { notice = "\(r.count) \(r.count == 1 ? "item was" : "items were") not \(verb). \((f.path as NSString).lastPathComponent): \(f.reason)" }
         refresh()

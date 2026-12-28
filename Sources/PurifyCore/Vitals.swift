@@ -42,8 +42,8 @@ public enum Processes {
         return ((path as NSString).lastPathComponent, path, nil)
     }
     /// Command line tools that are running, by the names used in `RunningApps`.
-    static func tools() -> Set<String> {
-        Set(paths().map { owner($0.path).name.lowercased() }.compactMap { ["claude code": "Claude Code", "codex": "Codex", "ollama": "Ollama", "opencode": "opencode", "lm studio": "LM Studio", "antigravity": "Antigravity"][$0] })
+    static func tools(_ all: [String]) -> Set<String> {
+        Set(all.map { owner($0).name.lowercased() }.compactMap { ["claude code": "Claude Code", "codex": "Codex", "ollama": "Ollama", "opencode": "opencode", "lm studio": "LM Studio", "antigravity": "Antigravity"][$0] })
     }
 }
 

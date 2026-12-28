@@ -2,7 +2,7 @@ import MetalKit
 import SwiftUI
 
 /// Burns a part of the window away. The app takes a picture of it, changes what is underneath, then lets fire eat the picture
-/// from the button outwards. It is only a picture: the files themselves go to the Trash through PurifyCore.
+/// from the button outwards. The fire is only a picture. PurifyCore deletes the files.
 @MainActor final class Burner: ObservableObject {
     static let shared = Burner()
     struct Fire: Identifiable { let id = UUID(); let picture: CGImage; let frame: CGRect; let origin: CGPoint; let tint: Screen; let start = CACurrentMediaTime() }
@@ -13,11 +13,11 @@ import SwiftUI
     var frames: [String: CGRect] = [:]
 
     /// `change` does the real work and says whether anything went. Nothing burns if nothing went.
-    func burn(_ id: String, tint: Screen, from: CGPoint? = nil, _ change: () -> Bool) {
+    func burn(_ id: String, tint: Screen, from: CGPoint? = nil, _ change: () async -> Bool) async {
         let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) }
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, Kiln.shared != nil, let f = frames[id], let view = window?.contentView, let p = Self.picture(of: view, f) else { _ = change(); return }
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, Kiln.shared != nil, let f = frames[id], let view = window?.contentView, let p = Self.picture(of: view, f) else { _ = await change(); return }
         let m = view.convert(window!.mouseLocationOutsideOfEventStream, from: nil), at = CGPoint(x: m.x, y: view.isFlipped ? m.y : view.bounds.height - m.y)
-        guard change() else { return }
+        guard await change() else { return }
         let new = Fire(picture: p, frame: f, origin: from ?? (f.contains(at) ? at : CGPoint(x: f.maxX - 80, y: f.maxY - 30)), tint: tint)
         fire = new
         Task { try? await Task.sleep(for: .seconds(Self.length)); if fire?.id == new.id { fire = nil } }

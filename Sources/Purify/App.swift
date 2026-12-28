@@ -23,7 +23,7 @@ struct PurifyApp: App {
     @ObservedObject private var menu = MenuSwitch.shared
     var body: some Scene {
         Window("Purify", id: "main") {
-            RootView().environmentObject(m).frame(minWidth: 960, minHeight: 640).task { if m.watching, UserDefaults.standard.bool(forKey: "scannedMalware") { m.watch.start() }; await Snapshots.runIfAsked(m) }
+            RootView().environmentObject(m).frame(minWidth: 960, minHeight: 640).task { if m.watching, Access.shared.step == nil, UserDefaults.standard.bool(forKey: "scannedMalware") { m.watch.start() }; await Snapshots.runIfAsked(m) }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1140, height: 760)
@@ -56,20 +56,24 @@ private struct MenuLabel: View {
 struct RootView: View {
     @EnvironmentObject var m: Model
     @Environment(\.accessibilityReduceMotion) private var still
+    @ObservedObject private var access = Access.shared
     var body: some View {
         HStack(spacing: 0) {
-            Rail().zIndex(1)
-            detail
+            if let s = access.step { SetupView(step: s) } else {
+                Rail().zIndex(1)
+                detail
+            }
         }
         .blur(radius: m.reviewing ? 9 : 0)
-        .background { Backdrop(screen: m.screen).id(m.screen).transition(.opacity) }.background(ClearWindow())
-        .animation(still ? nil : .easeInOut(duration: 0.35), value: m.screen)
+        .background { Backdrop(screen: page).id(page).transition(.opacity) }.background(ClearWindow())
+        .animation(still ? nil : .easeInOut(duration: 0.35), value: page)
         .overlay { if m.reviewing { ReviewSheet().environmentObject(m).transition(.opacity) } }.animation(.easeOut(duration: 0.18), value: m.reviewing)
         .overlay { BurnLayer() }
         .coordinateSpace(.named("window")).ignoresSafeArea().tint(.white).preferredColorScheme(.dark)
         .alert("Purify", isPresented: Binding { m.notice != nil } set: { if !$0 { m.notice = nil } }) { Button("OK") {} } message: { Text(m.notice ?? "") }
     }
 
+    private var page: Screen { access.step == nil ? m.screen : .permissions }
     var detail: some View {
         Group {
             if !m.inside { Landing(section: m.section).id(m.section) } else
@@ -119,10 +123,11 @@ struct RootView: View {
     }
 }
 
-/// The last look before anything goes. Confirming burns this card away and shows what is behind it.
+/// The last look before anything goes. Delete moves things to the Trash. Burn deletes them for good, and sets this card on fire.
 struct ReviewSheet: View {
     @EnvironmentObject var m: Model
     @State private var confirmDelete = false
+    @State private var confirmBurn = false
     @State private var cloud: Set<String> = []
     var body: some View {
         let h = m.screen.hues
@@ -148,7 +153,7 @@ struct ReviewSheet: View {
     var review: some View {
         let c = m.chosen, inCloud = c.filter { cloud.contains($0.path) }
         return Group {
-            heading("Move \(plural(c.count, "item")) to the Trash?", "They burn on screen only. Everything goes to the Trash, and you can put it back.")
+            heading("Remove \(plural(c.count, "item"))?", "Delete moves them to the Trash, where you can put them back. Burn deletes them for good.")
             if !inCloud.isEmpty {
                 Label("\(inCloud.count) \(inCloud.count == 1 ? "item is" : "items are") in iCloud Drive. Removing \(inCloud.count == 1 ? "it" : "them") here also removes \(inCloud.count == 1 ? "it" : "them") from your other devices.", systemImage: "icloud")
                     .font(.system(size: 13)).foregroundStyle(Color.buoy).padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Color.buoy.opacity(0.1), in: RoundedRectangle(cornerRadius: 10)).padding(.horizontal, 28).padding(.bottom, 8)
@@ -168,13 +173,23 @@ struct ReviewSheet: View {
                     }
                 }.padding(.horizontal, 18).padding(.bottom, 12)
             }
-            footer { Spacer(); Button("Cancel") { dismiss() }.buttonStyle(.quiet).keyboardShortcut(.cancelAction); Button { Burner.shared.burn("review", tint: m.screen) { m.moveChosenToTrash(); return !(m.lastResult?.done.receipts.isEmpty ?? true) } } label: { Label("Burn \(size(m.chosenBytes))", systemImage: "flame.fill") }.buttonStyle(.burn).disabled(c.isEmpty).help("Moves them to the Trash") }
-        }.task { let p = c.map(\.path); cloud = await Task.detached { Set(p.filter(Places.inICloud)) }.value }
+            footer {
+                if m.burning { ProgressView().controlSize(.small); Text("Deleting for good…").font(.system(size: 13)).foregroundStyle(Color.quiet) }
+                Spacer(); Button("Cancel") { dismiss() }.buttonStyle(.quiet).keyboardShortcut(.cancelAction).disabled(m.burning)
+                Button { confirmBurn = true } label: { Label("Burn", systemImage: "flame.fill") }.buttonStyle(.burn).disabled(c.isEmpty || m.burning).help("Deletes them for good, also from the Trash")
+                Button { m.moveChosenToTrash() } label: { Label("Delete", systemImage: "trash") }.buttonStyle(.primary).keyboardShortcut(.defaultAction).disabled(c.isEmpty || m.burning).help("Moves them to the Trash")
+            }
+        }.confirmationDialog("Burn \(plural(c.count, "item")), \(size(m.chosenBytes))?", isPresented: $confirmBurn) {
+            Button("Burn for good", role: .destructive) { Task { await Burner.shared.burn("review", tint: m.screen) { await m.burnChosen() } } }
+        } message: { Text((burnWarning(c).map { $0 + " " } ?? "") + "They are deleted from this Mac and don't stay in the Trash. This can't be undone.") }
+        .task { let p = c.map(\.path); cloud = await Task.detached { Set(p.filter(Places.inICloud)) }.value }
     }
+    /// Names what can't come back, when there is any among the chosen things.
+    func burnWarning(_ c: [Pick]) -> String? { let n = c.filter { m.careful.contains($0.path) }.count; return n == 0 ? nil : "\(n) of these can't be made or downloaded again." }
     func result(_ r: (done: Cleanup, refused: [Refusal])) -> some View {
         let waiting = r.done.receipts.contains { $0.state == .inTrash }, moved = r.done.receipts.count
-        let title = moved == 0 ? "Nothing was moved" : waiting ? "Moved \(plural(moved, "item")) to the Trash" : r.done.receipts.allSatisfy { $0.state == .putBack } ? "Everything is back" : "Done"
-        let detail = waiting ? "Nothing is lost yet. They take up \(size(r.done.bytesInTrash)) until you delete them for good." : "\(size(m.space.free)) is free now."
+        let title = moved == 0 ? "Nothing was moved" : waiting ? "Moved \(plural(r.done.receipts.filter { $0.state == .inTrash }.count, "item")) to the Trash" : r.done.receipts.contains { $0.state == .deleted } ? "\(size(r.done.receipts.filter { $0.state == .deleted }.reduce(0) { $0 + $1.bytes })) burned" : r.done.receipts.allSatisfy { $0.state == .putBack } ? "Everything is back" : "Done"
+        let detail = waiting ? "Nothing is lost yet. They take up \(size(r.done.bytesInTrash)) until you burn them or empty the Trash." : "\(size(m.space.free)) is free now."
         return Group {
             if r.refused.isEmpty {
                 VStack(spacing: 8) {
@@ -191,9 +206,9 @@ struct ReviewSheet: View {
                 }
             }
             footer {
-                if waiting { Button("Put back") { m.putBack(r.done) }.buttonStyle(.quiet); Button("Delete for good…", role: .destructive) { confirmDelete = true }.buttonStyle(.quietWarning) }
+                if waiting { Button("Put back") { m.putBack(r.done) }.buttonStyle(.quiet); Button("Burn…", role: .destructive) { confirmDelete = true }.buttonStyle(.quietWarning).disabled(m.burning) }
                 Spacer(); Button("Done") { dismiss() }.buttonStyle(.primary).keyboardShortcut(.defaultAction)
             }
-        }.confirmationDialog("Delete \(size(r.done.bytesInTrash)) for good?", isPresented: $confirmDelete) { Button("Delete for good", role: .destructive) { Burner.shared.burn("review", tint: m.screen) { m.deleteForGood(r.done); return m.lastResult?.done.receipts.contains { $0.state == .deleted } ?? false } } } message: { Text("These items leave the Trash and can't be put back. Other things in your Trash are not touched.") }
+        }.confirmationDialog("Burn \(size(r.done.bytesInTrash))?", isPresented: $confirmDelete) { Button("Burn for good", role: .destructive) { Task { await Burner.shared.burn("review", tint: m.screen) { await m.burn(r.done) } } } } message: { Text("These items leave the Trash and can't be put back. Other things in your Trash are not touched.") }
     }
 }

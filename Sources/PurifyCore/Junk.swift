@@ -18,6 +18,11 @@ public struct JunkItem: Identifiable {
     public let why: String
     /// Set when the owning app is open; clearing a live cache can crash it.
     public let runningApp: String?
+    /// The last sign that anything used it.
+    public var active: Date?
+    /// Gets safer the longer nobody uses it.
+    public var ages = false
+    public var advice: Advice { .of(safety, ages: ages, active: active) }
     public var suggested: Bool { safety == .rebuilds && runningApp == nil }
 }
 
@@ -36,18 +41,22 @@ public struct JunkGroup: Identifiable {
 public struct RunningApps {
     public let ids: [String: String]   // lowercase bundle id or app name -> name
     public let tools: Set<String>      // command line tools, such as Claude Code
-    public init(ids: [String: String], tools: Set<String> = []) { self.ids = ids; self.tools = tools }
+    public let programs: [String]      // everything running from the home folder
+    public init(ids: [String: String], tools: Set<String> = [], programs: [String] = []) { self.ids = ids; self.tools = tools; self.programs = programs }
     public static func current() -> RunningApps {
         var d: [String: String] = [:]
         for a in NSWorkspace.shared.runningApplications { if let b = a.bundleIdentifier { d[b.lowercased()] = a.localizedName ?? b }
             // Some apps name their folder after themselves, such as Logs/Claude.
             if a.activationPolicy == .regular, let n = a.localizedName { d[n.lowercased()] = n }
         }
-        return RunningApps(ids: d, tools: Processes.tools())
+        let all = Processes.paths().map(\.path), home = NSHomeDirectory() + "/"
+        return RunningApps(ids: d, tools: Processes.tools(all), programs: Array(Set(all.filter { $0.hasPrefix(home) })))
     }
     /// The open app that is using this path, if any. Checked again right before removal.
     public func using(_ path: String) -> String? {
         if path.hasSuffix(".app"), let id = Bundle(path: path)?.bundleIdentifier { return ids[id.lowercased()] }
+        // A program that was started from inside the folder, whatever the folder is called.
+        if !programs.isEmpty, case let inside = path + "/", let p = programs.first(where: { $0.hasPrefix(inside) }) { return Processes.owner(p).name }
         if path.hasSuffix("/Caches/Google/Chrome") { return ids["com.google.chrome"] }
         if path.contains("/Library/Developer/Xcode/DerivedData") { return ids["com.apple.dt.xcode"] }
         // Conversations are checked by when they were last used, because one can be old while the tool is open.
@@ -91,15 +100,15 @@ public struct JunkScanner {
 
     /// Folders with a meaning the name alone does not give away.
     private static let known: [String: Known] = [
-        "uv": .init(title: "uv packages", safety: .downloads, why: "Python packages. uv downloads them again when a project needs them."),
-        "pip": .init(title: "pip packages", safety: .downloads, why: "Python packages. pip downloads them again when needed."),
+        "uv": .init(title: "uv packages", safety: .downloads, why: "Building blocks for Python code, often fetched by AI coding tools. uv downloads them again when a project needs them."),
+        "pip": .init(title: "pip packages", safety: .downloads, why: "Building blocks for Python code. pip downloads them again when needed."),
         "homebrew": .init(title: "Homebrew downloads", safety: .downloads, why: "Installer downloads for tools you already have."),
         "cocoapods": .init(title: "CocoaPods", safety: .downloads, why: "Library sources. The next pod install downloads them again."),
         "org.swift.swiftpm": .init(title: "Swift packages", safety: .downloads, why: "Package checkouts. Xcode downloads them again."),
         "huggingface": .init(title: "Hugging Face models", safety: .downloads, why: "AI models. Large downloads, and scripts that run offline stop working until they return."),
         "torch": .init(title: "PyTorch models", safety: .downloads, why: "Model weights that download again on next use."),
         "whisper": .init(title: "Whisper models", safety: .downloads, why: "Speech models that download again on next use."),
-        "codex-runtimes": .init(title: "Codex runtimes", safety: .downloads, why: "Tool runtimes Codex downloads again when it starts."),
+        "codex-runtimes": .init(title: "Codex runtimes", safety: .downloads, why: "Python, Node and other helpers that OpenAI's Codex uses to run code. It downloads them again when it starts."),
         "ms-playwright": .init(title: "Playwright browsers", safety: .downloads, why: "Test browsers. Needs playwright install to come back."),
         "puppeteer": .init(title: "Puppeteer browsers", safety: .downloads, why: "Test browsers that need a download to come back."),
         "selenium": .init(title: "Selenium drivers", safety: .downloads, why: "Browser drivers that download again."),
@@ -108,6 +117,20 @@ public struct JunkScanner {
         "yarn": .init(title: "Yarn packages", safety: .downloads, why: "Packages Yarn downloads again."),
         "pnpm": .init(title: "pnpm packages", safety: .downloads, why: "Packages pnpm downloads again."),
         "go-build": .init(title: "Go build cache", safety: .rebuilds, why: "Compiled pieces Go makes again."),
+        "claude-cli-nodejs": .init(title: "Claude Code logs", safety: .rebuilds, why: "Notes Claude Code keeps about its tools, for troubleshooting. Your conversations are somewhere else."),
+        "gopls": .init(title: "Go editor cache", safety: .rebuilds, why: "Working copies of the Go helper in code editors."),
+        "typescript": .init(title: "TypeScript helpers", safety: .downloads, why: "Type descriptions that code editors download again."),
+        "electron": .init(title: "Electron downloads", safety: .downloads, why: "Building blocks for desktop apps. Coding tools download them again."),
+        "electron-builder": .init(title: "Electron build tools", safety: .downloads, why: "Tools for packing desktop apps. They download again on the next build."),
+        "pre-commit": .init(title: "pre-commit tools", safety: .downloads, why: "Code checkers that download again on the next commit."),
+        "node": .init(title: "Node downloads", safety: .downloads, why: "Copies of package managers for JavaScript projects. They download again."),
+        "bazel": .init(title: "Bazel builds", safety: .rebuilds, why: "Build output that Bazel makes again. The next build is slower."),
+        "ccache": .init(title: "Compiler cache", safety: .rebuilds, why: "Compiled pieces that are made again. The next build is slower."),
+        "clang": .init(title: "Compiler cache", safety: .rebuilds, why: "Compiled pieces that are made again. The next build is slower."),
+        "matplotlib": .init(title: "Matplotlib fonts", safety: .rebuilds, why: "A list of fonts for Python charts. Made again on the next chart."),
+        "pypoetry": .init(title: "Poetry packages", safety: .downloads, why: "Python packages. Poetry downloads them again."),
+        "whisper.cpp": .init(title: "Whisper models", safety: .downloads, why: "Speech models that download again on next use."),
+        "clip": .init(title: "CLIP models", safety: .downloads, why: "AI models that read pictures. They download again on next use."),
         "arduino": .init(title: "Arduino builds", safety: .rebuilds, why: "Compiled sketches the Arduino IDE makes again."),
         "cycles": .init(title: "Blender render kernels", safety: .rebuilds, why: "Blender compiles these again. The first render afterwards starts slowly."),
     ]
@@ -120,14 +143,14 @@ public struct JunkScanner {
     ]
 
     public func scan() -> [JunkGroup] {
-        [browserGroup(), appCaches(), developer(), logs(), installers(), backups(), leftovers(), trash()]
+        [browserGroup(), appCaches(), developer(), projects(), logs(), installers(), backups(), leftovers(), trash()]
             .filter { !$0.items.isEmpty }
     }
 
-    private func item(_ path: String, _ title: String, _ safety: Safety, _ why: String, owner: String? = nil) -> JunkItem? {
+    private func item(_ path: String, _ title: String, _ safety: Safety, _ why: String, owner: String? = nil, ages: Bool = false) -> JunkItem? {
         guard let n = index.node(at: path), n.bytes >= Self.minimum else { return nil }
         return JunkItem(path: path, title: title, bytes: n.bytes, safety: safety, why: why,
-                        runningApp: owner.flatMap { running.owner(of: $0) })
+                        runningApp: owner.flatMap { running.owner(of: $0) }, active: n.active, ages: ages)
     }
     private func group(_ id: String, _ title: String, _ symbol: String, _ detail: String, _ items: [JunkItem?]) -> JunkGroup {
         JunkGroup(id: id, title: title, symbol: symbol, detail: detail, items: items.compactMap { $0 }.sorted { $0.bytes > $1.bytes })
@@ -160,7 +183,7 @@ public struct JunkScanner {
                 if name.split(separator: ".").count >= 3 {
                     out.append(item(path, appName(name), .rebuilds, "The app recreates it when it next runs.", owner: name))
                 } else {
-                    out.append(item(path, name, .review, "No installed app claims this folder. It may belong to one of your own scripts or projects.", owner: name))
+                    out.append(item(path, name, .review, (Contents.mostly(child).map { "Mostly \($0). " } ?? "") + "No installed app claims it. It may belong to a script or project of yours.", owner: name, ages: true))
                 }
             }
         }
@@ -180,10 +203,41 @@ public struct JunkScanner {
             item("\(dev)/Xcode/DerivedData", "Xcode build output", .rebuilds, "Xcode rebuilds it. The next build of each project is slower.", owner: "com.apple.dt.Xcode"),
             item("\(dev)/Xcode/iOS DeviceSupport", "iPhone debugging files", .downloads, "Copied from the phone again when you connect it.", owner: "com.apple.dt.Xcode"),
             item("\(dev)/Xcode/Archives", "Xcode archives", .review, "Past app releases. Without them, crash reports for those versions can't be read."),
-            item("\(home)/.npm/_cacache", "npm packages", .downloads, "npm downloads them again."),
-            item("\(home)/.gradle/caches", "Gradle packages", .downloads, "Gradle downloads them again on the next Android build."),
-            item("\(home)/.cargo/registry", "Cargo packages", .downloads, "Cargo downloads them again."),
+            item("\(home)/.npm/_cacache", "npm packages", .downloads, "Building blocks for JavaScript code. npm downloads them again."),
+            item("\(home)/.npm/_npx", "npx tools", .downloads, "Small tools that were run once with npx, often by AI assistants. They download again."),
+            item("\(home)/.npm/_logs", "npm logs", .rebuilds, "Diaries for troubleshooting."),
+            item("\(home)/.bun/install/cache", "Bun packages", .downloads, "Building blocks for JavaScript code. Bun downloads them again."),
+            item("\(home)/.yarn/berry/cache", "Yarn packages", .downloads, "Building blocks for JavaScript code. Yarn downloads them again."),
+            item("\(home)/.m2/repository", "Maven packages", .downloads, "Building blocks for Java code. Maven downloads them again."),
+            item("\(home)/.gradle/caches", "Gradle packages", .downloads, "Building blocks for Android and Java code. Gradle downloads them again on the next build."),
+            item("\(home)/.cargo/registry", "Cargo packages", .downloads, "Building blocks for Rust code. Cargo downloads them again."),
+            item("\(home)/.cargo/git", "Cargo sources", .downloads, "Building blocks for Rust code. Cargo downloads them again."),
         ])
+    }
+
+    static let projectMinimum: Int64 = 20_000_000
+    /// Packages that sit inside coding projects. The project itself is never offered. A folder counts only when the project still has the list needed to fetch it again.
+    private func projects() -> JunkGroup {
+        let js = ["package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock", "npm-shrinkwrap.json"], py = ["requirements.txt", "uv.lock", "poetry.lock", "Pipfile.lock", "pyproject.toml"]
+        let sorts: [String: (what: String, lists: [String], how: String)] = [
+            "node_modules": ("JavaScript packages", js, "npm install"), ".venv": ("Python packages", py, "The project's setup command"), "venv": ("Python packages", py, "The project's setup command"),
+            "Pods": ("iPhone app packages", ["Podfile.lock"], "pod install"), "target": ("Rust build output", ["Cargo.toml"], "The next build"), ".next": ("website build output", ["package.json"], "The next build"),
+        ]
+        var out: [JunkItem?] = [], stack = index.root.children.filter { !$0.name.hasPrefix(".") && !["Library", "Applications"].contains($0.name) }
+        while let d = stack.popLast() {
+            for c in d.children where c.bytes >= Self.projectMinimum {
+                guard let s = sorts[c.name] else { if !c.name.hasPrefix("."), !c.name.hasSuffix(".app") { stack.append(c) }; continue }
+                let base = d.path, fm = FileManager.default
+                if s.what == "Python packages", !fm.fileExists(atPath: base + "/" + c.name + "/pyvenv.cfg") { stack.append(c); continue }
+                guard let list = s.lists.first(where: { fm.fileExists(atPath: base + "/" + $0) }) else { continue }
+                // The project was last used when anything in it was, not only its packages.
+                let how = ["yarn.lock": "yarn install", "pnpm-lock.yaml": "pnpm install", "bun.lock": "bun install", "bun.lockb": "bun install"][list] ?? s.how
+                let generic = ["ios", "app", "web", "frontend", "backend", "client", "server", "api", "site", "src", "website"].contains(d.name.lowercased()), name = generic ? (d.parent.map { $0.name + "/" } ?? "") + d.name : d.name
+                var i = item(base + "/" + c.name, "\(name): \(s.what)", .downloads, "~\(base.dropFirst(home.count)). \(how) brings \(s.how == "The next build" ? "it" : "them") back.")
+                i?.active = d.changed(without: Set(sorts.keys)); out.append(i)
+            }
+        }
+        return group("projects", "Inside coding projects", "shippingbox.and.arrow.backward", "Fetched packages, never your code. The date is when your own files in the project last changed.", out)
     }
 
     private func logs() -> JunkGroup {
@@ -200,7 +254,7 @@ public struct JunkScanner {
         let found = index.files.filter { kinds.contains($0.ext) && !$0.cloudOnly && $0.path.hasPrefix(prefix) }
         return group("installers", "Installers in Downloads", "shippingbox", "Disk images and installer packages.", found.map {
             JunkItem(path: $0.path, title: $0.name, bytes: $0.bytes, safety: .review,
-                     why: "Not needed after installing. Check that you no longer need it, or can download it again.", runningApp: nil)
+                     why: "Not needed after installing. Check that you no longer need it, or can download it again.", runningApp: nil, active: Use.of($0.path), ages: true)
         })
     }
 
@@ -220,7 +274,7 @@ public struct JunkScanner {
             for child in index.node(at: "\(home)/Library/\(folder)")?.children ?? [] {
                 let id = child.name.lowercased().replacingOccurrences(of: ".savedstate", with: "")
                 guard id.split(separator: ".").count >= 3, !Guard.isSystemOwned(id), !isInstalled(id) else { continue }
-                out.append(item(child.path, child.name, .review, "No app with this identifier is installed. It can hold settings or documents from the old app."))
+                out.append(item(child.path, child.name, .review, "No app with this identifier is installed. It can hold settings or documents from the old app.", ages: true))
             }
         }
         return group("leftovers", "Left by removed apps", "puzzlepiece", "Folders whose app is no longer on this Mac.", out)

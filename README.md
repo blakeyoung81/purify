@@ -1,23 +1,24 @@
 # Purify
 
-A Mac cleaner made of glass. It shows what fills the disk, says what happens if you remove each thing, burns it away on screen, and can still put it back.
+A Mac cleaner made of glass. It shows what fills the disk, says in plain words what each thing is and whether it can go, and then deletes it to the Trash or burns it for good.
 
-Build it with `./scripts/package.sh` (needs Xcode, macOS 14 or later), then open `Purify.app`. For a complete scan, turn on Full Disk Access for it in System Settings, Privacy & Security.
+Build it with `./scripts/package.sh` (needs Xcode, macOS 14 or later), then open `Purify.app`. The first time it opens, it walks you through Full Disk Access: it opens System Settings, you drag the icon in, and Purify reopens. It asks once. macOS ties that permission to the signature, so the script signs with your own certificate when you have one. Without one, macOS wants the permission again after each new build.
 
 ## What it does
 
 Nine icons, each with one picture, a few words and one round button. The lists are a click further in.
 
 - **Smart Scan**: what is safe to clear, ready to review, next to malware, startup items, clutter and updates. Your own files are only suggested, never ticked.
-- **Cleanup**: caches, logs, build files, installers, and what AI tools keep (conversations, models, old versions). A green dot rebuilds itself, a yellow one downloads again, a pink one needs your judgement. Items of open apps are locked. You can also empty the Trash.
+- **Cleanup**: caches, logs, build files, packages inside coding projects, installers, and what AI tools keep (conversations, models, old versions). Every item has a verdict (Safe, Downloads again, Probably safe or Check first), a sentence on what it is, and when it was last used. Items of open apps are locked. You can also empty the Trash.
 - **Protection**: a malware scan, browser history, cookies and old tabs, and which apps can use your files, screen, camera and microphone.
 - **Speed**: memory, processor, battery, heat, network and the busiest apps, startup items with what each is for, an internet speed test, and small repairs such as rebuilding search. A cleaning mode turns the screen black and ignores the keys.
 - **Apps**: what each app keeps, part by part, a clean uninstall, and updates from the App Store, the makers and Homebrew's list.
+- **Size and date together**: on caches, AI tools, downloads and big files, for example everything over 1 GB that was unused for six months.
 - **Clutter**: downloads by where they came from, big files, exact copies, and photos and videos that look alike.
-- **Disk**: a map of everything, and what grew since last time.
+- **Disk**: a map of everything, a tray of papers that shows how full the disk is, and what grew since last time.
 - **Cloud**: large files in iCloud, Google Drive, Dropbox, OneDrive, Box and others, without signing in. Copies on this Mac can go only when the service confirms it has the latest version.
 - **What is this?** on every item: Apple's model, on this Mac, says in a sentence or two what it is. It never decides what is safe. That comes from Purify's written rules, which are always shown.
-- **Cleanup history**: put items back, or delete for good. **Always leave this alone**, on right-click, keeps an item out of every suggestion.
+- **Cleanup history**: put deleted items back, or burn them. **Always leave this alone**, on right-click, keeps an item out of every suggestion.
 
 ## What the malware scan can and can't do
 
@@ -31,16 +32,17 @@ Only when you press Check for updates, install an update, or test your internet 
 
 ## Glass and fire
 
-The window is tinted glass over your desktop, with one colour per page. Removing something burns the review card away from the button outwards. The fire is a Metal program in `Sources/Purify/Burn.swift` that only plays on a picture of the card: the files go to the Trash. With Reduce Motion on, nothing burns. With Reduce Transparency on, the colours are solid.
+The window is tinted glass over your desktop, with one colour per page. **Delete** moves things to the Trash and can be undone. **Burn** deletes them for good, asks first, and burns the review card away from the button outwards. The fire is a Metal program in `Sources/Purify/Burn.swift` that plays on a picture of the card. With Reduce Motion on, the fire and the falling papers stay still. With Reduce Transparency on, the colours are solid.
 
 ## Safety rules in the code
 
-- File removal goes through `Sources/PurifyCore/Remover.swift`, which only moves to the Trash. Photos library items go through Photos, which asks for its own confirmation.
+- File removal goes through `Sources/PurifyCore/Remover.swift`, which moves to the Trash first, and for Burn then deletes exactly those items from it. Nothing else in the Trash is touched, and what can't be deleted stays there with its way back. Photos library items go through Photos, which asks for its own confirmation.
 - Refused: system folders, your main folders themselves, anything outside the home and Applications folders, and files that changed since the scan.
 - Right before each move it checks again that the app is closed and that the copy you are keeping is still there.
-- Scanning never downloads iCloud-only files.
+- Scanning never downloads iCloud-only files, and never changes the dates that say when a file was last read.
+- Not used for a long time is a hint, not proof: macOS doesn't note every read. So nothing is ticked because it is old, unknown folders are called probably safe at most, and your own files and backups are never called safe. Packages inside a project are only listed when the project still has the file needed to fetch them again.
 - Networking is limited to `Updates.swift`, `Fetch.swift` and `NetworkSpeed` in `Sources/PurifyCore`, and only runs when you ask.
-- Emptying the Trash and Delete for good are the only permanent actions, and both ask first.
+- Emptying the Trash and Burn are the only permanent actions, and both ask first.
 
 ## Build and test
 

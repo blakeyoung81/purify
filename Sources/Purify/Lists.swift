@@ -4,22 +4,32 @@ import PurifyCore
 
 struct JunkView: View {
     @EnvironmentObject var m: Model
+    @State private var sieve = Sieve()
+    @State private var oldest = false
+    var groups: [JunkGroup] {
+        if sieve.isOpen, !oldest { return m.junk }
+        return m.junk.compactMap { g in
+            let i = g.items.filter { sieve.isOpen || g.id != "trash" && sieve.keeps($0.bytes, $0.active) }
+            return i.isEmpty ? nil : JunkGroup(id: g.id, title: g.title, symbol: g.symbol, detail: g.detail, items: oldest ? i.sorted { ($0.active ?? .distantFuture) < ($1.active ?? .distantFuture) } : i)
+        }
+    }
     var body: some View {
-        let all = m.junk.filter { $0.id != "trash" }.flatMap(\.items), items = all.map { m.item($0) }
+        let groups = groups, all = groups.filter { $0.id != "trash" }.flatMap(\.items), items = all.map { m.item($0) }
         let shut = Set(all.filter { m.blocker($0) != nil }.map(\.path))
         VStack(spacing: 0) {
-            PageHeader(title: "Caches and junk", detail: "Each item says what happens if you remove it. Nothing is ticked for you.") {
-                if !m.suggested.isEmpty { Button("Tick what rebuilds itself, \(size(m.suggestedBytes))") { m.pickSuggested() }.buttonStyle(.quiet) }
+            PageHeader(title: "Caches and junk", detail: "Each item says what it is and whether it can go. The longer nothing has used it, the safer it is. Nothing is ticked for you.") {
+                if !m.suggested.isEmpty { Button("Tick everything safe, \(size(m.suggestedBytes))") { m.pickSuggested() }.buttonStyle(.quiet) }
             }
             if m.junk.isEmpty { Empty(symbol: "sparkles", title: "Nothing to clear", detail: "No caches or leftovers over 1 MB.") } else {
-                Page {
-                    ForEach(m.junk) { g in
+                HStack(spacing: 14) { SieveBar(sieve: $sieve); if !sieve.isOpen { Matches(count: all.count, bytes: all.reduce(0) { $0 + $1.bytes }) }; Spacer(minLength: 0); Choice(options: [("Largest", false), ("Oldest", true)], pick: $oldest) }.padding(.horizontal, Metric.gutter).padding(.bottom, 10)
+                if groups.isEmpty { Empty(symbol: "sparkles", title: "Nothing matches", detail: "Choose a smaller size or a shorter time.") } else { Page {
+                    ForEach(groups) { g in
                         GroupTitle(title: g.title, detail: g.detail) {
                             HStack(spacing: 14) { if g.id != "trash" { SelectAll(items: g.items.map { m.item($0) }) { !shut.contains($0.path) } }; Bytes(value: g.bytes) }
                         }
                         ForEach(g.items) { i in row(i, g, items) { !shut.contains($0.path) } }
                     }
-                }
+                } }
             }
         }
     }
@@ -28,9 +38,9 @@ struct JunkView: View {
         return Row(picked: on.wrappedValue, path: i.path, ask: Question(x, home: m.home), tap: ok ? { m.tap(x, among: items, can: can) } : nil) {
             if g.id == "trash" { Picture(name: "trash", size: 28) }
             else { Toggle("Remove \(i.title)", isOn: on).toggleStyle(.tick).labelsHidden().disabled(!ok); ItemPicture(path: i.path) }
-            TwoLines(title: i.title, detail: m.blocker(i).map { "\($0) is open. Quit it first." } ?? (i.safety == .review ? i.why : ""), full: i.why)
+            TwoLines(title: i.title, detail: m.blocker(i).map { "\($0) is open. Quit it first." } ?? i.why, full: i.why + "\n" + i.path, tail: true)
             Spacer(minLength: 8)
-            if g.id == "trash" { Button("Open Trash") { NSWorkspace.shared.open(URL(fileURLWithPath: i.path)) }.buttonStyle(.quiet) } else { SafetyTag(safety: i.safety) }
+            if g.id == "trash" { Button("Open Trash") { NSWorkspace.shared.open(URL(fileURLWithPath: i.path)) }.buttonStyle(.quiet) } else { UseText(date: i.active); AdviceTag(advice: i.advice) }
             RowBytes(value: i.bytes)
         }
     }
@@ -41,20 +51,22 @@ struct BigFilesView: View {
     @State private var kind: Kind?
     @State private var search = ""
     @State private var oldest = false
+    @State private var sieve = Sieve()
     var shown: [FileRecord] {
-        let f = m.big.filter { (kind == nil || Kind.of($0.ext) == kind) && (search.isEmpty || $0.path.localizedCaseInsensitiveContains(search)) }
-        return oldest ? f.sorted { $0.modified < $1.modified } : f
+        let f = m.big.filter { sieve.keeps($0.bytes, m.lastUse($0)) && (kind == nil || Kind.of($0.ext) == kind) && (search.isEmpty || $0.path.localizedCaseInsensitiveContains(search)) }
+        return oldest ? f.sorted { m.lastUse($0) < m.lastUse($1) } : f
     }
     var body: some View {
         let shown = shown, items = shown.map { m.item($0) }
         VStack(spacing: 0) {
-            PageHeader(title: "Big files", detail: "Your own files over 100 MB. Shift-click to select several at once.") { SearchField(prompt: "Search", text: $search) }
+            PageHeader(title: "Big files", detail: "Your own files over 100 MB, with the day each was last opened or changed. Choose a size and an age together to narrow the list. Shift-click selects several at once.") { SearchField(prompt: "Search", text: $search) }
             HStack(spacing: 14) {
                 Choice(options: [("All", Kind?.none)] + Kind.allCases.map { ($0.rawValue, Kind?.some($0)) }, pick: $kind)
                 Spacer(minLength: 0)
                 Choice(options: [("Largest", false), ("Oldest", true)], pick: $oldest)
                 SelectAll(items: items)
             }.padding(.leading, Metric.gutter - 11).padding(.trailing, Metric.gutter).padding(.bottom, 8)
+            HStack(spacing: 14) { SieveBar(sieve: $sieve); if !sieve.isOpen { Matches(count: shown.count, bytes: shown.reduce(0) { $0 + $1.bytes }) }; Spacer(minLength: 0) }.padding(.horizontal, Metric.gutter).padding(.bottom, 10)
             if shown.isEmpty { Empty(symbol: "doc", title: "No files match", detail: "Try another kind or clear the search.") } else {
                 Page { ForEach(Array(zip(shown, items)), id: \.1.path) { f, i in file(f, i, items) } }
             }
@@ -67,7 +79,7 @@ struct BigFilesView: View {
             Image(nsImage: NSWorkspace.shared.icon(forFile: i.path)).resizable().frame(width: 30, height: 30)
             TwoLines(title: i.title, detail: shortPath((i.path as NSString).deletingLastPathComponent, home: m.home), full: i.path)
             Spacer(minLength: 8)
-            DateText(date: f.modified)
+            DateText(date: m.lastUse(f)).help("Last opened or changed")
             RowBytes(value: i.bytes)
         }
     }
@@ -319,7 +331,7 @@ struct HistoryView: View {
     @State private var deleting: Cleanup?
     var body: some View {
         VStack(spacing: 0) {
-            PageHeader(title: "Cleanup history", detail: (m.freedSoFar > 0 ? "\(size(m.freedSoFar)) freed so far. " : "") + "Removed items stay in the Trash, taking up space, until you delete them for good.")
+            PageHeader(title: "Cleanup history", detail: (m.freedSoFar > 0 ? "\(size(m.freedSoFar)) freed so far. " : "") + "Removed items stay in the Trash, taking up space, until you burn them or empty the Trash.")
             if m.history.isEmpty && m.kept.isEmpty { Empty(symbol: "clock.arrow.circlepath", title: "Nothing removed yet", detail: "After a cleanup you can put items back from here.") } else {
                 Page {
                     if !m.kept.isEmpty {
@@ -331,7 +343,7 @@ struct HistoryView: View {
                     ForEach(m.history) { c in
                         GroupTitle(title: c.date.formatted(.dateTime.year().month().day().hour().minute())) {
                             if c.receipts.contains(where: { $0.state == .inTrash }) {
-                                HStack(spacing: 8) { Button("Put back") { m.putBack(c) }.buttonStyle(.quiet); Button("Delete for good…") { deleting = c }.buttonStyle(.quietWarning) }
+                                HStack(spacing: 8) { Button("Put back") { m.putBack(c) }.buttonStyle(.quiet); Button("Burn…") { deleting = c }.buttonStyle(.quietWarning).disabled(m.burning) }
                             }
                         }
                         ForEach(c.receipts) { r in
@@ -344,9 +356,9 @@ struct HistoryView: View {
                 }
             }
         }
-        .burnable("history").confirmationDialog("Delete \(size(deleting?.bytesInTrash ?? 0)) for good?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } }, presenting: deleting) { c in
-            Button("Delete for good", role: .destructive) { Burner.shared.burn("history", tint: .history) { m.deleteForGood(c); return m.history.first { $0.id == c.id }?.receipts.contains { $0.state == .deleted } ?? false } }
+        .burnable("history").confirmationDialog("Burn \(size(deleting?.bytesInTrash ?? 0))?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } }, presenting: deleting) { c in
+            Button("Burn for good", role: .destructive) { Task { await Burner.shared.burn("history", tint: .history) { await m.burn(c) } } }
         } message: { _ in Text("These items leave the Trash and can't be put back. Other things in your Trash are not touched.") }
     }
-    func state(_ s: Receipt.State) -> String { switch s { case .inTrash: "In Trash"; case .putBack: "Put back"; case .deleted: "Deleted for good"; case .missing: "No longer in Trash" } }
+    func state(_ s: Receipt.State) -> String { switch s { case .inTrash: "In Trash"; case .putBack: "Put back"; case .deleted: "Burned"; case .missing: "No longer in Trash" } }
 }

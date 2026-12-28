@@ -220,9 +220,11 @@ struct Choice<T: Hashable>: View {
 /// Looks like the quiet button, opens a menu.
 struct QuietMenu<Items: View>: View {
     let title: String
+    /// A choice is in force.
+    var lit = false
     @ViewBuilder var items: Items
     var body: some View {
-        Menu { items } label: { HStack(spacing: 6) { Text(title); Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(Color.quiet) } }
+        Menu { items } label: { HStack(spacing: 6) { if lit { Circle().fill(Color.white).frame(width: 6, height: 6) }; Text(title); Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(Color.quiet) } }
             .menuStyle(.button).buttonStyle(.quiet).menuIndicator(.hidden).fixedSize()
     }
 }
@@ -249,14 +251,23 @@ struct ItemRow: View {
         Row(picked: on.wrappedValue, path: item.path, ask: Question(item, home: m.home), tap: { m.tap(item, among: among) }) {
             Toggle("Remove \(item.title)", isOn: on).toggleStyle(.tick).labelsHidden().disabled(why != nil)
             ItemPicture(path: item.path)
-            TwoLines(title: item.title, detail: why ?? (item.safety == .review ? item.detail : ""), full: why ?? item.detail)
-            Spacer(minLength: 8); if let date { DateText(date: date) }; if let s = item.safety { SafetyTag(safety: s, brief: brief) }; RowBytes(value: item.total)
+            TwoLines(title: item.title, detail: why ?? item.detail, full: why ?? item.detail, tail: item.safety != nil)
+            Spacer(minLength: 8); if let date { DateText(date: date) } else if item.active != nil { UseText(date: item.active) }; if let a = item.advice { AdviceTag(advice: a, brief: brief) }; RowBytes(value: item.total)
         }
     }
 }
 struct DateText: View {
     let date: Date
     var body: some View { Text(date, format: .dateTime.year().month().day()).font(.system(size: 12)).monospacedDigit().foregroundStyle(Color.quiet).fixedSize() }
+}
+/// When something was last used, in the words people use. Long unused is easier to see, because that is what makes it safer.
+struct UseText: View {
+    let date: Date?
+    var body: some View {
+        let days = date.map { -$0.timeIntervalSinceNow / 86400 }
+        Text(days.map { $0 < 2 ? "Used lately" : $0 < Advice.quiet ? "\(Advice.span($0)) ago" : "Unused \(Advice.span($0))" } ?? "").font(.system(size: 12, weight: (days ?? 0) >= Advice.quiet ? .semibold : .regular)).monospacedDigit().foregroundStyle((days ?? 0) >= Advice.quiet ? Color.ink : .quiet).lineLimit(1)
+            .frame(width: 104, alignment: .trailing).help(date.map { "Last sign of use: \($0.formatted(date: .abbreviated, time: .omitted)). macOS doesn't note every time a file is read." } ?? "")
+    }
 }
 /// The owning app's icon, an emoji for a known kind of folder, or the file's own icon.
 struct ItemPicture: View {
@@ -373,10 +384,12 @@ struct TwoLines: View {
     let title: String, detail: String
     var color: Color = .quiet
     var full: String?
+    /// Cut sentences at the end and paths in the middle.
+    var tail = false
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title).font(.system(size: 13.5, weight: .medium)).foregroundStyle(Color.ink).lineLimit(1).truncationMode(.middle)
-            if !detail.isEmpty { Text(detail).font(.system(size: 12)).foregroundStyle(color).lineLimit(1).truncationMode(.middle) }
+            if !detail.isEmpty { Text(detail).font(.system(size: 12)).foregroundStyle(color).lineLimit(1).truncationMode(tail ? .tail : .middle) }
         }.help(full ?? detail)
     }
 }
@@ -403,6 +416,41 @@ struct SafetyTag: View {
         HStack(spacing: 7) { Circle().fill(keep ? Color.quiet : safety.color).frame(width: 8, height: 8); if keep || safety == .review && !brief { Text(keep ? "Keep" : safety.label).font(.system(size: 12)).foregroundStyle(Color.quiet) } }
             .frame(width: brief ? 8 : 82, alignment: .leading).help(keep ? "Keep this" : safety.meaning).accessibilityElement(children: .ignore).accessibilityLabel(keep ? "Keep" : safety.label)
     }
+}
+
+extension Advice {
+    var label: String { switch level { case .safe: "Safe"; case .again: "Downloads again"; case .likely: "Probably safe"; case .check: "Check first" } }
+    var color: Color { switch level { case .safe: Color(0x7DF0C2); case .again: Color(0xFFD36E); case .likely: Color(0xC9E87A); case .check: Color(0xFF9DB6) } }
+    var symbol: String { switch level { case .safe: "checkmark.circle.fill"; case .again: "arrow.down.circle.fill"; case .likely: "checkmark.circle"; case .check: "eye.circle.fill" } }
+}
+/// The verdict on one item: a sign and two words at most.
+struct AdviceTag: View {
+    let advice: Advice
+    var brief = false
+    var body: some View {
+        HStack(spacing: 6) { Image(systemName: advice.symbol).font(.system(size: 13, weight: .medium)).foregroundStyle(advice.color); if !brief { Text(advice.label).font(.system(size: 12, weight: .medium)).foregroundStyle(Color.ink).lineLimit(1) } }
+            .frame(width: brief ? 16 : 122, alignment: .leading).help(advice.reason).accessibilityElement(children: .ignore).accessibilityLabel("\(advice.label). \(advice.reason)")
+    }
+}
+
+/// Size and age, chosen together. Both have to fit.
+struct SieveBar: View {
+    @Binding var sieve: Sieve
+    var ageWord = "Unused"
+    static let sizes: [(String, Int64)] = [("Any size", 0), ("Over 10 MB", 10_000_000), ("Over 100 MB", 100_000_000), ("Over 500 MB", 500_000_000), ("Over 1 GB", 1_000_000_000), ("Over 5 GB", 5_000_000_000)]
+    private var ages: [(String, Double)] { [("Any date", 0), ("\(ageWord) for 2 weeks", 14), ("\(ageWord) for 1 month", 30), ("\(ageWord) for 3 months", 90), ("\(ageWord) for 6 months", 180), ("\(ageWord) for 1 year", 365), ("\(ageWord) for 2 years", 730)] }
+    var body: some View {
+        HStack(spacing: 8) {
+            QuietMenu(title: Self.sizes.first { $0.1 == sieve.bytes }?.0 ?? "Any size", lit: sieve.bytes > 0) { Picker("Size", selection: $sieve.bytes) { ForEach(Self.sizes, id: \.1) { Text($0.0).tag($0.1) } }.pickerStyle(.inline).labelsHidden() }
+            QuietMenu(title: ages.first { $0.1 == sieve.days }?.0 ?? "Any date", lit: sieve.days > 0) { Picker("Date", selection: $sieve.days) { ForEach(ages, id: \.1) { Text($0.0).tag($0.1) } }.pickerStyle(.inline).labelsHidden() }
+            if !sieve.isOpen { Button { sieve = Sieve() } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Color.quiet) }.buttonStyle(.plain).help("Show everything").accessibilityLabel("Clear filters") }
+        }.fixedSize()
+    }
+}
+/// How much a filter leaves.
+struct Matches: View {
+    let count: Int, bytes: Int64
+    var body: some View { Text("\(plural(count, "item")), \(size(bytes))").font(.system(size: 13)).monospacedDigit().foregroundStyle(Color.quiet).fixedSize() }
 }
 
 struct Empty: View {

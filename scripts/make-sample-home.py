@@ -66,4 +66,13 @@ subprocess.run(["ditto", "-ck", "--keepParent", new, h / ".purify/Sketchpad.zip"
 (h / ".purify/cask.json").write_text(json.dumps([{"token": "sketchpad", "version": "2.4", "url": (h / ".purify/Sketchpad.zip").as_uri(), "homepage": "https://example.com", "sha256": "no_check", "artifacts": [{"app": ["Sketchpad.app"]}]}]))
 (h / ".purify/sizes.json").write_text(json.dumps({"date": time.time() - 978307200 - 86400 * 3, "sizes": {str(h): 100e6, str(h / "Movies"): 1e6}}))
 os.utime(h / "Movies/Beach trip.mov", (1.6e9, 1.6e9))
+# Things of different ages: forgotten tool folders, one in use, and packages inside coding projects
+def age(rel, days):
+    for p in [h / rel, *(h / rel).rglob("*")]: os.utime(p, (time.time() - days * 86400,) * 2)
+f(".cache/puppeteer/chrome", 31); f("Library/Caches/old-render-tool/frame.png", 16); f(".cache/voice-lab/model.safetensors", 22); f(".cache/sketch-bot/data", 5); f(".npm/_npx/tool", 9)
+for n, days, lock in [("weather-site", 400, "package-lock.json"), ("chat-demo", 1, "yarn.lock"), ("lost-list", 300, None)]:
+    f(f"Projects/{n}/node_modules/lib/x.bin", 24); (h / f"Projects/{n}/index.js").write_text("//")
+    if lock: (h / f"Projects/{n}/{lock}").write_text("{}")
+    age(f"Projects/{n}", days)
+age(".cache/puppeteer", 240); age("Library/Caches/old-render-tool", 500); age(".cache/voice-lab", 210); age(".cache/uv", 130); age("Movies/Parade small.mp4", 200)
 print(h)

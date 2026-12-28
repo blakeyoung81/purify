@@ -109,6 +109,75 @@ final class CoreTests: XCTestCase {
         try fm.moveItem(atPath: t, toPath: t + ".aside"); fm.createFile(atPath: t, contents: Data([7]))
         XCTAssertEqual(r.deleteForGood(done.id).count, 1); XCTAssertTrue(fm.fileExists(atPath: t))
     }
+    func testBurnDeletesOnlyWhatWasChosen() throws {
+        let p = try make("ok/file"), folder = (try make("Library/Caches/old-tool/deep/x") as NSString).deletingLastPathComponent, other = try make(".Trash/not-mine"), near = try make("ok/neighbour")
+        try fm.createSymbolicLink(atPath: folder + "/link", withDestinationPath: near)   // a link inside goes, what it points to stays
+        let r = remover(), (done, refused) = try r.burn([pick(p), pick(folder), pick(home + "/Documents"), pick(home + "/.ssh/key")])
+        XCTAssertEqual(Set(refused.map(\.path)), [home + "/Documents", home + "/.ssh/key"])
+        XCTAssertEqual(done.receipts.map(\.state), [.deleted, .deleted])
+        XCTAssertFalse(fm.fileExists(atPath: p)); XCTAssertFalse(fm.fileExists(atPath: folder)); XCTAssertTrue(fm.fileExists(atPath: near))
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: home + "/.Trash"), [(other as NSString).lastPathComponent])
+        XCTAssertTrue(r.putBack(done.id).isEmpty); XCTAssertFalse(fm.fileExists(atPath: p))
+        XCTAssertEqual(remover().history[0].receipts.map(\.state), [.deleted, .deleted])
+    }
+    func testBurnKeepsTheChecksOfDelete() throws {
+        let p = try make("ok/file"), k = pick(p), q = try make("ok/open"), r = remover()
+        try make("ok/file", 1_300_000, seed: 9); r.hold = { $0.path == q ? "Open" : nil }
+        XCTAssertEqual(try r.burn([k, pick(q)]).refused.count, 2); XCTAssertTrue(fm.fileExists(atPath: p)); XCTAssertTrue(fm.fileExists(atPath: q)); XCTAssertTrue(r.history.isEmpty)
+    }
+    func testWhatCannotBurnStaysInTheTrash() throws {
+        let p = try make("ok/box/x"), box = (p as NSString).deletingLastPathComponent, r = remover()
+        let inner = box + "/locked"; try fm.createDirectory(atPath: inner, withIntermediateDirectories: false); fm.createFile(atPath: inner + "/y", contents: Data([1])); try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: inner)
+        let (done, refused) = try r.burn([pick(box)]), left = done.receipts[0]
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: left.trashed + "/locked")
+        XCTAssertEqual(refused.count, 1); XCTAssertEqual(left.state, .inTrash); XCTAssertTrue(fm.fileExists(atPath: left.trashed + "/locked/y"))
+    }
+
+    // MARK: advice
+
+    func age(_ path: String, _ days: Double) throws {
+        var t = [timeval(tv_sec: Int(Date().timeIntervalSince1970 - days * 86400), tv_usec: 0), timeval(tv_sec: Int(Date().timeIntervalSince1970 - days * 86400), tv_usec: 0)]
+        XCTAssertEqual(utimes(path, &t), 0)
+    }
+    func testAdviceUsesAgeAsOneSignal() {
+        func a(_ s: Safety, _ days: Double?, ages: Bool = false) -> Advice.Level { Advice.of(s, ages: ages, active: days.map { Date().addingTimeInterval(-$0 * 86400) }).level }
+        XCTAssertEqual(a(.rebuilds, 0), .safe); XCTAssertEqual(a(.downloads, 3), .again); XCTAssertEqual(a(.downloads, 120), .safe); XCTAssertEqual(a(.downloads, nil), .again)
+        XCTAssertEqual(a(.review, 3, ages: true), .check); XCTAssertEqual(a(.review, 400, ages: true), .likely); XCTAssertEqual(a(.review, nil, ages: true), .check)
+        XCTAssertEqual(a(.review, 4000), .check, "a backup or your own file is never called safe because it is old")
+        XCTAssertEqual([1, 16, 45, 200, 800].map(Advice.span), ["1 day", "2 weeks", "6 weeks", "6 months", "2 years"])
+    }
+    func testSieveNeedsBoth() {
+        let s = Sieve(bytes: 100, days: 30), old = Date().addingTimeInterval(-40 * 86400)
+        XCTAssertTrue(s.keeps(100, old)); XCTAssertFalse(s.keeps(99, old)); XCTAssertFalse(s.keeps(100, Date())); XCTAssertFalse(s.keeps(100, nil)); XCTAssertTrue(Sieve().keeps(0, nil))
+    }
+    func testForgottenFoldersAreToldApart() throws {
+        let old = try make("Library/Caches/old-tool/a.png", 3_000_000), new = try make("Library/Caches/new-tool/a.bin"), uv = try make(".cache/uv/w")
+        try age(old, 300); try age((old as NSString).deletingLastPathComponent, 300); try age(uv, 100); try make("Library/Caches/old-tool/.DS_Store", 6000)
+        let items = JunkScanner(home: home, index: DiskIndex.scan(home), running: RunningApps(ids: [:]), installedBundleIDs: []).scan().flatMap(\.items)
+        func level(_ p: String) -> Advice.Level? { items.first { p.hasPrefix($0.path + "/") }?.advice.level }
+        XCTAssertEqual(level(old), .likely); XCTAssertEqual(level(new), .check); XCTAssertEqual(level(uv), .safe)
+        XCTAssertTrue(items.first { $0.title == "old-tool" }!.why.hasPrefix("Mostly pictures.")); XCTAssertFalse(items.first { $0.title == "old-tool" }!.suggested)
+    }
+    func testProjectPackagesNeedTheirList() throws {
+        for (n, days) in [("old", 200.0), ("busy", 1), ("bare", 200)] {
+            let x = try make("Code/\(n)/node_modules/a/x", 21_000_000), j = try make("Code/\(n)/index.js", 50); try age(j, days); try age(x, 900)
+            if n != "bare" { let l = try make("Code/\(n)/package-lock.json", 50); try age(l, 900) }
+        }
+        try make("Code/py/venv/lib/x", 21_000_000); try make("Code/py/requirements.txt", 10)   // only looks like a Python environment
+        let items = JunkScanner(home: home, index: DiskIndex.scan(home), running: RunningApps(ids: [:]), installedBundleIDs: []).scan().first { $0.id == "projects" }!.items
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: items.map { ($0.title, $0.advice.level) }), ["old: JavaScript packages": .safe, "busy: JavaScript packages": .again])
+        XCTAssertTrue(items.allSatisfy { $0.path.hasSuffix("/node_modules") && Guard.refusal(for: $0.path, home: home) == nil })
+    }
+    func testAProgramRunningInsideKeepsAFolder() {
+        let r = RunningApps(ids: [:], programs: ["/Users/x/Code/site/node_modules/esbuild/bin/esbuild"])
+        XCTAssertEqual(r.using("/Users/x/Code/site/node_modules"), "esbuild"); XCTAssertNil(r.using("/Users/x/Code/site/node_modules2")); XCTAssertNil(r.using("/Users/x/Code/other"))
+    }
+    func testScanLeavesDatesAlone() throws {
+        let p = try make("ok/file"); try age(p, 0); var t = [timeval(tv_sec: 1_600_000_000, tv_usec: 0), timeval(tv_sec: 1_700_000_000, tv_usec: 0)]; XCTAssertEqual(utimes(p, &t), 0)   // read before it was changed, so the next read would be noted
+        _ = DiskIndex.scan(home); _ = try Data(contentsOf: URL(fileURLWithPath: p)); usleep(200_000)
+        var s = stat(); lstat(p, &s); XCTAssertEqual(s.st_atimespec.tv_sec, 1_600_000_000)
+    }
+
     func testNothingMovesWhenHistoryCannotBeWritten() throws {
         let p = try make("ok/file")
         fm.createFile(atPath: base + "/blocker", contents: nil)

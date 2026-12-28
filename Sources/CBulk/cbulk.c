@@ -14,6 +14,10 @@ int cb_never_download(void) {
     return setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS, IOPOL_MATERIALIZE_DATALESS_FILES_OFF);
 }
 
+int cb_leave_dates_alone(void) {
+    return setiopolicy_np(IOPOL_TYPE_VFS_ATIME_UPDATES, IOPOL_SCOPE_PROCESS, IOPOL_ATIME_UPDATES_OFF);
+}
+
 int cb_list(const char *path, cb_visit visit, void *ctx) {
     int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return errno;
@@ -21,7 +25,7 @@ int cb_list(const char *path, cb_visit visit, void *ctx) {
     memset(&al, 0, sizeof al);
     al.bitmapcount = ATTR_BIT_MAP_COUNT;
     al.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_ERROR | ATTR_CMN_DEVID |
-                    ATTR_CMN_OBJTYPE | ATTR_CMN_MODTIME | ATTR_CMN_ACCESSMASK | ATTR_CMN_FLAGS | ATTR_CMN_FILEID;
+                    ATTR_CMN_OBJTYPE | ATTR_CMN_CRTIME | ATTR_CMN_MODTIME | ATTR_CMN_ACCTIME | ATTR_CMN_ACCESSMASK | ATTR_CMN_FLAGS | ATTR_CMN_FILEID;
     al.dirattr = ATTR_DIR_MOUNTSTATUS;
     al.fileattr = ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE | ATTR_FILE_DATALENGTH;
     size_t cap = 256 * 1024;
@@ -47,7 +51,11 @@ int cb_list(const char *path, cb_visit visit, void *ctx) {
             }
             if (got.commonattr & ATTR_CMN_DEVID) { dev_t d; TAKE(d); e.dev = d; }
             if (got.commonattr & ATTR_CMN_OBJTYPE) { fsobj_type_t t; TAKE(t); e.objtype = t; }
-            if (got.commonattr & ATTR_CMN_MODTIME) { struct timespec ts; TAKE(ts); e.mtime = ts.tv_sec; }
+            int64_t made = 0;
+            if (got.commonattr & ATTR_CMN_CRTIME) { struct timespec ts; TAKE(ts); made = ts.tv_sec; }
+            if (got.commonattr & ATTR_CMN_MODTIME) { struct timespec ts; TAKE(ts); e.mtime = e.seen = ts.tv_sec; }
+            if (got.commonattr & ATTR_CMN_ACCTIME) { struct timespec ts; TAKE(ts); if (ts.tv_sec > e.seen) e.seen = ts.tv_sec; }
+            if (e.objtype == VDIR) e.seen = made;   // looking into a folder counts as reading it, so only its making says something
             if (got.commonattr & ATTR_CMN_ACCESSMASK) TAKE(e.mode);
             if (got.commonattr & ATTR_CMN_FLAGS) TAKE(e.flags);
             if (got.commonattr & ATTR_CMN_FILEID) TAKE(e.fileid);

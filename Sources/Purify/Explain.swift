@@ -11,6 +11,7 @@ struct Question: Equatable {
     /// What Purify itself says, from its own rules. Always shown, and the only thing that decides what is safe.
     let written: String
     var safety: Safety?
+    var advice: Advice?
 }
 extension Question {
     init(_ i: Model.Item, home: String) {
@@ -19,7 +20,7 @@ extension Question {
         // A conversation is what its title says. The model would only guess at it.
         let talk = i.path.hasSuffix(".jsonl"), type = UTType(filenameExtension: (i.path as NSString).pathExtension).flatMap { $0.isDynamic ? nil : $0.localizedDescription }
         let kind = i.source == Screen.junk.rawValue && i.safety == .rebuilds ? "Working copies or logs that belong to what the name says, not the app itself" : i.source == Screen.junk.rawValue ? "Files that belong to what the name says, not the app itself" : type ?? i.source
-        self.init(id: i.path, title: i.title, facts: unknown || talk ? "" : "Name: \(i.title)\nPlace: \(shortPath(i.path, home: home))\nKind: \(kind)\nNote: \(i.detail)", written: i.detail, safety: i.safety)
+        self.init(id: i.path, title: i.title, facts: unknown || talk ? "" : "Name: \(i.title)\nPlace: \(shortPath(i.path, home: home))\nKind: \(kind)\nNote: \(i.detail)", written: i.detail, safety: i.safety, advice: i.advice)
     }
     /// An app, described by what its own information file says about it.
     init(app name: String, path: String?, id: String) {
@@ -73,7 +74,8 @@ struct AnswerCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(question.title).font(.system(size: 15, weight: .semibold)).lineLimit(2)
-            if let s = question.safety { HStack(alignment: .firstTextBaseline, spacing: 7) { Circle().fill(s.color).frame(width: 8, height: 8); Text(s.meaning).font(.system(size: 13)) } }
+            if let a = question.advice { VStack(alignment: .leading, spacing: 4) { Label(a.label, systemImage: a.symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(a.color); Text(a.reason).font(.system(size: 13)) } }
+            else if let s = question.safety { HStack(alignment: .firstTextBaseline, spacing: 7) { Circle().fill(s.color).frame(width: 8, height: 8); Text(s.meaning).font(.system(size: 13)) } }
             if !question.written.isEmpty { Text(question.written).font(.system(size: 13)).foregroundStyle(.secondary) }
             if let a = e.answers[question.id] {
                 Divider(); Text(a).font(.system(size: 13)).lineSpacing(2)

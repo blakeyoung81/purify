@@ -1,39 +1,6 @@
 import SwiftUI
 import PurifyCore
 
-struct Wave: Shape {
-    var height: CGFloat = 5, waves: CGFloat = 1, shift: CGFloat = 0
-    func path(in r: CGRect) -> Path {
-        Path { p in
-            p.move(to: CGPoint(x: 0, y: height + sin(shift) * height))
-            var x: CGFloat = 0
-            while x <= r.width { p.addLine(to: CGPoint(x: x, y: height + sin(x / r.width * .pi * 2 * waves + shift) * height)); x += 1 }
-            p.addLine(to: CGPoint(x: r.width, y: r.height)); p.addLine(to: CGPoint(x: 0, y: r.height)); p.closeSubpath()
-        }
-    }
-}
-
-/// The disk as a glass of water. The surface is how full it is; the short mark is where it could drop to.
-struct Glass: View {
-    let space: DiskSpace, recover: Int64
-    var body: some View {
-        GeometryReader { g in
-            let h = g.size.height, used = CGFloat(space.used) / CGFloat(max(1, space.total)), water = min(h - 18, h * used)
-            ZStack(alignment: .bottom) {
-                Color.white.opacity(0.1)
-                Wave(height: 5, waves: 1, shift: 2.4).fill(Color(0x7CF0EA).opacity(0.4)).frame(height: water + 5)
-                Wave(height: 5, waves: 1).fill(LinearGradient(colors: [Color(0x5FE3E0), Color(0x1C7FC4)], startPoint: .top, endPoint: .bottom)).frame(height: water)
-                if recover > 0 {
-                    Capsule().fill(.white.opacity(0.95)).shadow(color: .black.opacity(0.4), radius: 2).frame(width: 22, height: 3).frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 12)
-                        .offset(y: -(water - max(24, h * CGFloat(recover) / CGFloat(max(1, space.total)))))
-                }
-            }.clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-                .overlay(alignment: .leading) { Capsule().fill(.white.opacity(0.35)).frame(width: 6, height: h * 0.55).blur(radius: 1.5).padding(.leading, 13) }
-                .pane(28, film: 0.05).shadow(color: Color(0x2BC4C9).opacity(0.45), radius: 24, y: 8)
-        }.accessibilityHidden(true)
-    }
-}
-
 struct OverviewView: View {
     @EnvironmentObject var m: Model
     struct Part: Identifiable { let id: String; let bytes: Int64 }
@@ -47,11 +14,11 @@ struct OverviewView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PageHeader(title: "What fills your disk", detail: "The disk as a glass. The surface is how full it is. The short mark is where it could drop to if you clear what is safe.")
+            PageHeader(title: "What fills your disk", detail: "The disk as a tray of papers. The tray is the whole disk, the pile is what you use, and each colour is a part of it. The loose sheets on top are safe to clear.")
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     HStack(spacing: 30) {
-                        Glass(space: m.space, recover: m.suggestedBytes).frame(width: 116, height: 188)
+                        Papers(space: m.space, recover: m.suggestedBytes, parts: parts.enumerated().map { (Double($1.bytes), Color.shades[min($0, 5)]) }.reversed()).frame(width: 236, height: 256)
                         VStack(alignment: .leading, spacing: 18) {
                             HStack(alignment: .firstTextBaseline, spacing: 9) {
                                 Text(size(m.space.free)).font(.system(size: 46, weight: .light)).tracking(-1).monospacedDigit().foregroundStyle(Color.ink)
@@ -75,7 +42,7 @@ struct OverviewView: View {
                     Rectangle().fill(Color.soft)
                 }.clipShape(RoundedRectangle(cornerRadius: 7))
             }.frame(height: 14).accessibilityHidden(true)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 3), alignment: .leading, spacing: 12) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 2), alignment: .leading, spacing: 12) {
                 ForEach(Array(p.enumerated()), id: \.element.id) { i, x in
                     HStack(spacing: 8) {
                         RoundedRectangle(cornerRadius: 3).fill(Color.shades[min(i, 5)]).frame(width: 10, height: 10); Picture(name: x.id, size: 20)
