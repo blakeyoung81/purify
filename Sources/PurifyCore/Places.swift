@@ -150,7 +150,7 @@ public enum Clouds {
 
     public static func scan(home: String, index: DiskIndex, atLeast: Int64 = 5_000_000) -> [CloudService] {
         let root = home + "/Library/CloudStorage"
-        var places = ((try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []).filter { !$0.hasPrefix(".") }.map { n -> (String, String, String) in
+        var places = (Fence.holds(root, Fence.now) ? [] : (try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []).filter { !$0.hasPrefix(".") }.map { n -> (String, String, String) in
             let known = names.first { n.hasPrefix($0.prefix) }, account = n.split(separator: "-", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
             return (root + "/" + n, known?.name ?? String(n.split(separator: "-").first ?? "Cloud"), account)
         }

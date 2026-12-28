@@ -133,6 +133,29 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(refused.count, 1); XCTAssertEqual(left.state, .inTrash); XCTAssertTrue(fm.fileExists(atPath: left.trashed + "/locked/y"))
     }
 
+    // MARK: full access
+
+    func testAccessIsProvenByAnyGuardedFile() throws {
+        let p = try make("proof", 10)
+        XCTAssertTrue(FullAccess.isOn(proofs: [home + "/not-there", p])); XCTAssertFalse(FullAccess.isOn(proofs: [home + "/not-there"]))
+        try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: p); XCTAssertFalse(FullAccess.isOn(proofs: [p]))
+    }
+    func testWithoutAccessGuardedFoldersAreNotOpened() throws {
+        let inside = ["Library/Containers/a/x", "Library/Group Containers/b/x", "Library/CloudStorage/Drive/x", "Pictures/My.photoslibrary/x", "Library/Mail/x"]
+        for i in inside { try make(i) }; let seen = try make("Library/Caches/c/x")
+        Fence.set(home: home, access: false); defer { Fence.set(home: home, access: true) }
+        let i = DiskIndex.scan(home)
+        XCTAssertEqual(i.files.map(\.path), [seen]); XCTAssertEqual(i.unreadable.count, inside.count); XCTAssertTrue(Clouds.scan(home: home, index: i).isEmpty)
+        Fence.set(home: home, access: true); XCTAssertEqual(DiskIndex.scan(home).files.count, inside.count + 1)
+    }
+    func testDragCardNeverCoversTheListButtons() {
+        let s = CGRect(x: 0, y: 0, width: 1736, height: 1088), c = CGSize(width: 460, height: 124)
+        for f in [CGRect(x: 500, y: 300, width: 720, height: 700), CGRect(x: 30, y: 20, width: 720, height: 1000), CGRect(x: 1000, y: 0, width: 720, height: 1000), CGRect(x: 400, y: 0, width: 900, height: 1088)] {
+            let r = CGRect(origin: FullAccess.place(c, by: f, in: s), size: c)
+            XCTAssertTrue(s.contains(r)); XCTAssertFalse(r.intersects(CGRect(x: f.minX, y: f.minY, width: f.width, height: f.height * 0.6)), "\(f)")
+        }
+    }
+
     // MARK: advice
 
     func age(_ path: String, _ days: Double) throws {

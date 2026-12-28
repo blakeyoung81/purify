@@ -89,7 +89,7 @@ public final class DiskIndex {
         let started = Date()
         _ = cb_never_download(); _ = cb_leave_dates_alone()
         let index = DiskIndex(rootPath: rootPath)
-        let work = WorkStack(first: (index.root, rootPath))
+        let work = WorkStack(first: (index.root, rootPath)), fence = Fence.now
         let shared = NSLock()
         var hardLinks: [(DirNode, UInt64, Int64)] = []
         var tally = ScanProgress()
@@ -103,6 +103,7 @@ public final class DiskIndex {
             var sinceReport = 0, cloud = 0
             while let (node, path) = work.pop() {
                 if cancel.isCancelled { work.finish(adding: []); continue }
+                if Fence.holds(path, fence) { node.unreadable = true; denied.append(path); work.finish(adding: []); continue }
                 visitor.begin(node)
                 let rc = cb_list(path, { entry, ctx in
                     Unmanaged<Visitor>.fromOpaque(ctx!).takeUnretainedValue().visit(entry!.pointee)

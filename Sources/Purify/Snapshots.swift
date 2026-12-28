@@ -84,14 +84,18 @@ import PurifyCore
             await m.scan(); m.pickSuggested(); let paths = m.chosen.map(\.path); m.screen = .junk; m.reviewing = true; let went = await m.burnChosen(); await shot("burned"); m.reviewing = false
             print("burned:", went, "still in place:", paths.filter { FileManager.default.fileExists(atPath: $0) }.count, "of", paths.count, "left in the Trash:", (try? FileManager.default.contentsOfDirectory(atPath: m.home + "/.Trash")) ?? [], "states:", Set(m.history.first?.receipts.map(\.state.rawValue) ?? []))
             m.screen = .history; await shot("history-burned")
-            for (n, s) in [Access.Step.ask, .drag, .ready].enumerated() {
+            Access.shared.pretend(on: false); m.screen = .junk; await shot("limited"); m.screen = .smart; await shot("limited-smart"); Access.shared.pretend(on: true)
+            func f(_ on: Bool, _ s: Bool, _ d: Bool, _ no: Bool) -> String { Access.first(on: on, started: s, done: d, declined: no).map { "\($0)" } ?? "none" }
+            print("setup opens with:", f(false, false, false, false), f(false, true, false, false), f(false, false, true, false), f(false, true, true, true), f(true, true, false, false), f(true, false, true, false), "expected: ask old old none ready none")
+            for (n, s) in [Access.Step.ask, .drag, .old, .added, .ready].enumerated() {
                 let v = NSHostingView(rootView: SetupView(step: s).background(Color(Screen.permissions.hues.dark))); v.frame = NSRect(x: 0, y: 0, width: 960, height: 640); v.appearance = NSAppearance(named: .darkAqua)
                 let k = NSWindow(contentRect: NSRect(x: -4000, y: 0, width: 960, height: 640), styleMask: .borderless, backing: .buffered, defer: false); k.isReleasedWhenClosed = false; k.contentView = v; k.alphaValue = 0; k.orderFront(nil); try? await Task.sleep(for: .seconds(1))
                 if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: rep); try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/setup-\(n + 1).png")) }
                 k.close()
             }
-            let d = NSHostingView(rootView: DragCard()); d.frame = NSRect(x: 0, y: 0, width: 460, height: 124); let k = NSWindow(contentRect: NSRect(x: -4000, y: 0, width: 460, height: 124), styleMask: .borderless, backing: .buffered, defer: false); k.isReleasedWhenClosed = false; k.contentView = d; k.alphaValue = 0; k.orderFront(nil); try? await Task.sleep(for: .seconds(1))
-            if let rep = d.bitmapImageRepForCachingDisplay(in: d.bounds) { d.cacheDisplay(in: d.bounds, to: rep); try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/setup-card.png")) }
+            for (n, s) in [Access.Step.drag, .old, .added].enumerated() {
+            let d = NSHostingView(rootView: DragCard(fixed: s)); d.frame = NSRect(x: 0, y: 0, width: 460, height: 124); let k = NSWindow(contentRect: NSRect(x: -4000, y: 0, width: 460, height: 124), styleMask: .borderless, backing: .buffered, defer: false); k.isReleasedWhenClosed = false; k.contentView = d; k.alphaValue = 0; k.orderFront(nil); try? await Task.sleep(for: .seconds(1))
+            if let rep = d.bitmapImageRepForCachingDisplay(in: d.bounds) { d.cacheDisplay(in: d.bounds, to: rep); try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/setup-card-\(n + 1).png")) }; k.close() }
         }
         if let i = m.junk.first?.items.first {
             let q = Question(m.item(i), home: m.home), card = NSWindow(contentRect: NSRect(x: -4000, y: 0, width: 332, height: 300), styleMask: .borderless, backing: .buffered, defer: false)

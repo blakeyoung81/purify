@@ -138,6 +138,7 @@ struct PermissionsView: View {
                 Page {
                     let gone = Set(all.flatMap { $0.holders.filter(\.gone).map(\.client) }).count
                     if gone > 0 { Text("\(plural(gone, "app")) still on the list \(gone == 1 ? "is" : "are") no longer on this Mac. You can remove \(gone == 1 ? "it" : "them") in System Settings.").font(.system(size: 13)).foregroundStyle(Color.ink).padding(14).frame(maxWidth: .infinity, alignment: .leading).background(Screen.permissions.tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 12)).padding(.horizontal, 4).padding(.top, 8) }
+                    if !m.isSample, Permissions.hidden(home: m.home) { Text("This version of macOS doesn't let apps see who uses the camera, microphone, photos, contacts and calendar. Those lists are in System Settings, Privacy & Security.").font(.system(size: 13)).foregroundStyle(Color.quiet).padding(14) }
                     ForEach(all) { p in
                         GroupTitle(title: p.title, detail: p.detail) { Button("Change") { URL(string: p.settings).map { _ = NSWorkspace.shared.open($0) } }.buttonStyle(.plain).foregroundStyle(Color.deep) }
                         ForEach(p.holders) { h in

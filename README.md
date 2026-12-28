@@ -2,7 +2,7 @@
 
 A Mac cleaner made of glass. It shows what fills the disk, says in plain words what each thing is and whether it can go, and then deletes it to the Trash or burns it for good.
 
-Build it with `./scripts/package.sh` (needs Xcode, macOS 14 or later), then open `Purify.app`. The first time it opens, it walks you through Full Disk Access: it opens System Settings, you drag the icon in, and Purify reopens. It asks once. macOS ties that permission to the signature, so the script signs with your own certificate when you have one. Without one, macOS wants the permission again after each new build.
+Build it with `./scripts/package.sh` (needs Xcode, macOS 14 or later), then open `Purify.app`. The first time it opens, it walks you through Full Disk Access: it opens System Settings, you drag the icon in, and Purify reopens. It asks once. macOS ties that permission to the signature, so the script signs with your own certificate when you have one. Without one, macOS wants the permission again after each new build. If an entry from an earlier build is in the way, setup says so: take it out with the minus button and add Purify again. Without the permission, Purify leaves out the folders macOS guards one by one, so you don't get a question for each app.
 
 ## What it does
 

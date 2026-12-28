@@ -150,7 +150,7 @@ enum Phase: Equatable { case idle, working(String), ready }
     // MARK: scanning
 
     func scan() async {
-        cancel.cancel()
+        cancel.cancel(); Access.shared.check(home)
         let flag = CancelFlag(); cancel = flag
         phase = .working("Reading your disk"); progress = ScanProgress()
         picks = [:]; duplicates = nil; photos = nil; videos = nil; libraryPhotos = nil; apps = nil; smartRan = false; anchor = nil; trail = []; duplicateProgress = nil; photoProgress = nil
@@ -239,6 +239,7 @@ enum Phase: Equatable { case idle, working(String), ready }
 
     func scanMalware() async {
         guard malwareProgress == nil else { return }
+        Access.shared.check(home)
         malwareProgress = .init(); malwareCancel = CancelFlag()
         let flag = malwareCancel, home = home, folders = appFolders, sample = isSample, all = malwareEverything, file = support + "/checked.plist"
         let r = await Task.detached(priority: all ? .utility : .userInitiated) { () -> (Malware.Report, (String, Int, Date?))? in

@@ -5,7 +5,8 @@ import PurifyCore
 /// Full Disk Access: asked for once, when Purify is first opened. After that it only comes back if you ask for it.
 @MainActor final class Access: ObservableObject {
     static let shared = Access()
-    enum Step: Int { case ask, drag, restart, ready }
+    /// `old`: macOS still ties the entry in its list to an earlier Purify. `added`: Purify was dropped into the list.
+    enum Step: Int { case ask, drag, old, added, ready }
     /// Sample homes and picture runs never touch the real permission.
     private let real = ProcessInfo.processInfo.environment["PURIFY_HOME"] == nil && !CommandLine.arguments.contains("--snapshots")
     @Published private(set) var on = true
@@ -16,18 +17,23 @@ import PurifyCore
         guard real else { return }
         on = FullAccess.isOn()
         let d = UserDefaults.standard
-        if on {
-            // Back from the restart at the end of setup: say so once.
-            if d.bool(forKey: "setupStarted") { step = .ready }
-            finish()
-        } else if !d.bool(forKey: "setupDone") { step = d.bool(forKey: "setupStarted") ? .drag : .ask }
+        step = Self.first(on: on, started: d.bool(forKey: "setupStarted"), done: d.bool(forKey: "setupDone"), declined: d.bool(forKey: "setupDeclined"))
+        if on { finish() }
+    }
+    /// Which step to open with. Coming back without access after trying means the entry in the list belongs to an earlier version.
+    static func first(on: Bool, started: Bool, done: Bool, declined: Bool) -> Step? {
+        if on { return started ? .ready : nil }
+        return declined ? nil : started || done ? .old : .ask
     }
     private func finish() { let d = UserDefaults.standard; d.set(true, forKey: "setupDone"); d.set(false, forKey: "setupStarted") }
+    /// Before each scan: with access everything is read, without it the folders macOS asks about one by one are left out.
+    func check(_ home: String) { if real { on = FullAccess.isOn() }; Fence.set(home: home, access: on) }
 
     /// Opens the right page of System Settings and puts a small card with Purify's icon next to it.
     func openSettings() {
         guard real else { return }
-        UserDefaults.standard.set(true, forKey: "setupStarted"); step = .drag
+        let d = UserDefaults.standard, again = d.bool(forKey: "setupTried") || (d.bool(forKey: "setupDone") && !d.bool(forKey: "setupDeclined"))
+        d.set(true, forKey: "setupStarted"); d.set(true, forKey: "setupTried"); if step != .old { step = again && step != .drag ? .old : .drag }
         NSWorkspace.shared.open(FullAccess.settings)
         if helper == nil { helper = Helper() }
         helper?.follow()
@@ -38,10 +44,14 @@ import PurifyCore
         if FullAccess.isOn() { on = true; step = .ready; finish(); stop(); NSApp.activate(); return }
         helper?.follow()
     }
+    /// The icon was dropped somewhere that took it.
+    func dropped() { if step == .drag || step == .old { step = .added } }
     private func stop() { timer?.invalidate(); timer = nil; helper?.close(); helper = nil }
     /// Setup is not shown again by itself after this.
-    func skip() { stop(); finish(); step = nil }
+    func skip() { stop(); finish(); UserDefaults.standard.set(true, forKey: "setupDeclined"); step = nil }
     func done() { step = nil }
+    /// For pictures of the app without access.
+    func pretend(on: Bool) { if !real { self.on = on } }
     /// macOS gives a program its new access only when it starts, so Purify closes and opens again.
     func restart() {
         guard real else { return }
@@ -60,15 +70,13 @@ import PurifyCore
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             panel.contentView = NSHostingView(rootView: DragCard().environment(\.colorScheme, .dark))
         }
-        /// Sits on the lower edge of the System Settings window, wherever that is moved.
+        /// Sits beside the System Settings window and never over the buttons under its list, wherever the window is moved.
         func follow() {
             let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
             let ids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").map { Int($0.processIdentifier) })
             guard let w = all.first(where: { ids.contains($0[kCGWindowOwnerPID as String] as? Int ?? -1) && ($0[kCGWindowLayer as String] as? Int) == 0 }), let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b), r.height > 200, let top = NSScreen.screens.first?.frame.maxY else { panel.orderOut(nil); return }
-            let screen = NSScreen.screens.first { $0.frame.intersects(CGRect(x: r.minX, y: top - r.maxY, width: r.width, height: r.height)) }?.visibleFrame ?? .zero
-            var o = CGPoint(x: r.midX - panel.frame.width / 2 + 100, y: top - r.maxY - panel.frame.height - 10)
-            if o.y < screen.minY { o.y = top - r.maxY + 14 }   // no room below, so it lies over the bottom of the window
-            o.x = min(max(o.x, screen.minX), screen.maxX - panel.frame.width)
+            let f = CGRect(x: r.minX, y: top - r.maxY, width: r.width, height: r.height)
+            let o = FullAccess.place(panel.frame.size, by: f, in: NSScreen.screens.first { $0.frame.intersects(f) }?.visibleFrame ?? .zero)
             if panel.frame.origin != o { panel.setFrameOrigin(o) }
             if !panel.isVisible { panel.orderFrontRegardless() }
         }
@@ -89,6 +97,7 @@ struct DragIcon: NSViewRepresentable {
             beginDraggingSession(with: [i], event: event, source: self)
         }
         func draggingSession(_ s: NSDraggingSession, sourceOperationMaskFor c: NSDraggingContext) -> NSDragOperation { c == .outsideApplication ? [.copy, .link, .generic] : [] }
+        func draggingSession(_ s: NSDraggingSession, endedAt p: NSPoint, operation: NSDragOperation) { if !operation.isEmpty { Access.shared.dropped() } }
         override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
     }
     func makeNSView(context: Context) -> Handle {
@@ -101,16 +110,22 @@ struct DragIcon: NSViewRepresentable {
 
 struct DragCard: View {
     @Environment(\.accessibilityReduceMotion) private var still
+    @ObservedObject private var a = Access.shared
+    var fixed: Access.Step?
     var body: some View {
+        let step = fixed ?? a.step
         HStack(spacing: 18) {
-            TimelineView(.animation(minimumInterval: 1 / 30, paused: still)) { t in
-                DragIcon(size: 68).offset(y: still ? 0 : -abs(sin(t.date.timeIntervalSinceReferenceDate * 2)) * 6)
+            if step == .added { Image(systemName: "checkmark.circle.fill").font(.system(size: 44)).foregroundStyle(Color(0x7DF0C2)).frame(width: 68) } else {
+                TimelineView(.animation(minimumInterval: 1 / 30, paused: still)) { t in
+                    DragIcon(size: 68).offset(y: still ? 0 : -abs(sin(t.date.timeIntervalSinceReferenceDate * 2)) * 6)
+                }
             }
             VStack(alignment: .leading, spacing: 5) {
-                Label("Drag Purify into the list above", systemImage: "arrow.up").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.ink)
-                Text("Then switch it on. If Purify is already there, select it, press the minus button, and drag it in again.").font(.system(size: 12)).foregroundStyle(Color.quiet).fixedSize(horizontal: false, vertical: true)
+                Text(step == .added ? "Purify is in the list" : step == .old ? "Take out the old Purify first" : "Drag Purify into the list").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.ink)
+                Text(step == .added ? "Check that its switch is on, then reopen Purify." : step == .old ? "Click Purify in the list and press the minus button under it. Then drag this icon in." : "Drop this icon anywhere in the list, and check that its switch is on.").font(.system(size: 12)).foregroundStyle(Color.quiet).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
+            if step == .added { Button("Reopen") { a.restart() }.buttonStyle(.primary) }
         }.padding(.horizontal, 22).frame(width: 460, height: 124)
             .background(LinearGradient(colors: [Color(Screen.permissions.hues.mid), Color(Screen.permissions.hues.dark)], startPoint: .topTrailing, endPoint: .bottomLeading), in: RoundedRectangle(cornerRadius: 22, style: .continuous)).pane(22, film: 0.05)
     }
@@ -128,25 +143,30 @@ struct SetupView: View {
             Text(line).font(.system(size: 14)).foregroundStyle(Color.quiet).multilineTextAlignment(.center).lineSpacing(2).frame(maxWidth: 440).padding(.top, 10)
             if step != .ready {
                 VStack(alignment: .leading, spacing: 14) {
-                    row(1, "Open System Settings", step.rawValue > 0); row(2, "Drag Purify into the list and switch it on", step.rawValue > 1); row(3, "Quit and reopen Purify", false)
+                    if step == .old { row(1, "Click Purify in the list and press the minus button", false); row(2, "Drag Purify into the list and switch it on", false) }
+                    else { row(1, "Open System Settings", step != .ask); row(2, "Drag Purify into the list and switch it on", step == .added) }
+                    row(3, "Quit and reopen Purify", false)
                 }.padding(.vertical, 20).padding(.horizontal, 26).pane(20).padding(.top, 28)
             }
             HStack(spacing: 10) {
                 switch step {
                 case .ask: Button("Open System Settings") { a.openSettings() }.buttonStyle(.primaryLarge).keyboardShortcut(.defaultAction)
-                case .drag, .restart: Button("Show System Settings again") { a.openSettings() }.buttonStyle(.quiet); Button("Quit and reopen") { a.restart() }.buttonStyle(.primaryLarge).keyboardShortcut(.defaultAction)
+                case .old: Button("Quit and reopen") { a.restart() }.buttonStyle(.quiet); Button("Open System Settings") { a.openSettings() }.buttonStyle(.primaryLarge).keyboardShortcut(.defaultAction)
+                case .drag, .added: Button("Show System Settings again") { a.openSettings() }.buttonStyle(.quiet); Button("Quit and reopen") { a.restart() }.buttonStyle(.primaryLarge).keyboardShortcut(.defaultAction)
                 case .ready: Button("Start") { a.done() }.buttonStyle(.primaryLarge).keyboardShortcut(.defaultAction)
                 }
             }.padding(.top, 28)
-            if step != .ready { Button("Not now") { a.skip() }.buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(Color.quiet).padding(.top, 16).help("Purify works without it, but macOS hides some folders and asks about others one by one. You can turn it on later under Protection, Permissions.") }
+            if step != .ready { Button("Not now") { a.skip() }.buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(Color.quiet).padding(.top, 16).help("Purify works without it, but leaves out other apps' folders, Mail, Photos and cloud drives. You can turn it on later under Protection, Permissions.") }
             Spacer(minLength: 20)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    private var title: String { step == .ready ? "All set" : step == .ask ? "Let Purify see the whole disk" : "Drag it in, then reopen" }
+    private var title: String { step == .ready ? "All set" : step == .ask ? "Let Purify see the whole disk" : step == .old ? "macOS kept an old entry" : step == .added ? "Added. Now reopen Purify" : "Drag it in, then reopen" }
     private var line: String {
         switch step {
         case .ask: "macOS calls this Full Disk Access. You turn it on once, and Purify doesn't ask again. Nothing it reads leaves this Mac."
-        case .drag, .restart: "macOS may offer to quit and reopen Purify by itself. Either way works."
+        case .old: "Purify may look switched on, but macOS tied that entry to an earlier version and still keeps this one out. Take it out once and add Purify again. Later updates keep the access."
+        case .added: "Check that the switch next to Purify is on. The access starts when Purify opens again."
+        case .drag: "macOS may offer to quit and reopen Purify by itself. Either way works."
         case .ready: "Purify can see everything now and won't ask again."
         }
     }

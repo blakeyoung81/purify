@@ -105,8 +105,15 @@ struct RootView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .bottomLeading) { if !access.on, !m.inside { limited.padding(18) } }
         .overlay(alignment: .bottom) { if m.inside, !m.chosen.isEmpty { tray.padding(20).transition(.move(edge: .bottom).combined(with: .opacity)) } }
         .animation(.easeOut(duration: 0.2), value: m.chosen.isEmpty)
+    }
+
+    /// The one quiet sign that something is missing.
+    var limited: some View {
+        Button { access.openSettings() } label: { Label("Some folders are left out", systemImage: "lock.fill").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.ink).padding(.horizontal, 12).frame(height: 30).floating(15) }
+            .buttonStyle(.plain).help("Without Full Disk Access, Purify leaves out other apps' folders, Mail, Photos and cloud drives, so macOS doesn't ask about each one. Click to turn it on.")
     }
 
     /// One tray for the whole app, so choices from different screens are reviewed together.

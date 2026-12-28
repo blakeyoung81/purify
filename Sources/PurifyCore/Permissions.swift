@@ -33,7 +33,7 @@ public enum Permissions {
     public static func scan(home: String, system: Bool = true, apps: [(path: String, id: String)] = []) -> [Permission]? {
         let tail = "/Library/Application Support/com.apple.TCC/TCC.db"
         var rows: [(String, String, Int32, Date)] = [], read = false
-        for db in [home + tail] + (system ? [tail] : []) { if let r = grants(db) { rows += r; read = true } else if db.hasPrefix(home) { if system { return nil } } }
+        for db in [home + tail] + (system ? [tail] : []) { if let r = grants(db) { rows += r; read = true } }
         guard read else { return nil }
         let installed = Dictionary(apps.map { ($0.id.lowercased(), $0.path) }, uniquingKeysWith: { a, _ in a })
         return kinds.compactMap { k in
@@ -50,6 +50,9 @@ public enum Permissions {
             return holders.isEmpty ? nil : Permission(title: k.title, symbol: k.symbol, detail: k.detail, settings: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?" + k.pane, holders: holders)
         }
     }
+
+    /// macOS 27 no longer lets any app read who may use the camera, microphone, photos, contacts and calendar.
+    public static func hidden(home: String) -> Bool { !FileManager.default.fileExists(atPath: home + "/Library/Application Support/com.apple.TCC/TCC.db") }
 
     private static func grants(_ path: String) -> [(String, String, Int32, Date)]? {
         var db: OpaquePointer?, st: OpaquePointer?
@@ -82,9 +85,20 @@ public enum Signer {
 public enum FullAccess {
     /// Whether macOS lets this app read everything. macOS has no question for it, so a file that only opens with the permission is tried.
     public static func isOn(home: String = NSHomeDirectory()) -> Bool {
-        let f = open(home + "/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY | O_CLOEXEC)
-        guard f >= 0 else { return false }
-        close(f); return true
+        isOn(proofs: ["/Library/Application Support/com.apple.TCC/TCC.db", home + "/Library/Application Support/com.apple.TCC/TCC.db"])
+    }
+    /// macOS 27 moved the user's own list, so one missing file proves nothing. Being let into any of them does.
+    static func isOn(proofs: [String]) -> Bool {
+        proofs.contains { let f = open($0, O_RDONLY | O_CLOEXEC); if f >= 0 { close(f) }; return f >= 0 }
+    }
+    /// Below the window, else to its right or left, else over its title, which leaves the list and its buttons free.
+    public static func place(_ c: CGSize, by f: CGRect, in s: CGRect) -> CGPoint {
+        func x(_ v: CGFloat) -> CGFloat { min(max(v, s.minX), s.maxX - c.width) }
+        let middle = min(max(f.midY - c.height / 2, s.minY), s.maxY - c.height)
+        if f.minY - c.height - 10 >= s.minY { return CGPoint(x: x(f.midX - c.width / 2), y: f.minY - c.height - 10) }
+        if f.maxX + 10 + c.width <= s.maxX { return CGPoint(x: f.maxX + 10, y: middle) }
+        if f.minX - 10 - c.width >= s.minX { return CGPoint(x: f.minX - 10 - c.width, y: middle) }
+        return CGPoint(x: x(f.midX - c.width / 2), y: min(f.maxY, s.maxY) - c.height)
     }
     public static let settings = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles")!
 }
