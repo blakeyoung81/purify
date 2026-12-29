@@ -1,16 +1,17 @@
 #!/bin/bash
-# Builds the App Store edition into build/store/Purify.app: sandboxed, for Apple and Intel Macs. Sends nothing anywhere.
+# Builds the App Store edition into build/store/Purify Mac Cleaner.app: sandboxed, for Apple and Intel Macs. Sends nothing anywhere.
 # With --test it gets a local signature and may read this home folder without the folder window, for trying it out. Never upload that one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-id=${STORE_ID:-com.ivytutoring.purify}; version=${STORE_VERSION:-1.0}; build=${STORE_BUILD:-1}
+id=${STORE_ID:-com.ivytutoring.purify}; version=${STORE_VERSION:-1.0}; build=${STORE_BUILD:-2}
 export PURIFY_STORE=1
 flags=(-c release --product Purify --scratch-path build/store/scratch --arch arm64 --arch x86_64)
 swift build "${flags[@]}"
 bin=$(swift build "${flags[@]}" --show-bin-path)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 swiftc -parse-as-library Sources/Purify/Logo.swift scripts/make-icon.swift -o "$tmp/make-icon"; "$tmp/make-icon" "$tmp/Purify.iconset"
-app=build/store/Purify.app; rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+app="build/store/Purify Mac Cleaner.app"  # its own file name, so it never replaces the download edition
+rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 iconutil -c icns "$tmp/Purify.iconset" -o "$app/Contents/Resources/Purify.icns"
 cp "$bin/Purify" "$app/Contents/MacOS/Purify"; strip -x "$app/Contents/MacOS/Purify"
 sdk=$(xcrun --sdk macosx --show-sdk-version); xcode=$(xcodebuild -version)
