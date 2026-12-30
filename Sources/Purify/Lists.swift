@@ -89,7 +89,7 @@ struct DuplicatesView: View {
     @EnvironmentObject var m: Model
     @State private var showShared = false
     var body: some View {
-        if let p = m.duplicateProgress { Working(title: "Comparing file contents", value: p) { m.stop() } }
+        if let p = m.duplicateProgress, m.duplicates == nil { Working(title: "Comparing file contents", value: p) { m.stop() } }
         else if let sets = m.duplicates {
             let shared = sets.filter(\.sharesStorage), real = sets.filter { !$0.sharesStorage }
             let items = real.flatMap { s in s.copies.map { item($0, s) } }, owner = Dictionary(real.flatMap { s in s.copies.map { ($0.path, s) } }, uniquingKeysWith: { a, _ in a })
@@ -152,7 +152,7 @@ struct PhotosView: View {
     @EnvironmentObject var m: Model
     @State private var libraryPicks: Set<String> = []
     var body: some View {
-        if let p = m.photoProgress { Working(title: "Comparing photos and videos", value: p) { m.stop() } }
+        if let p = m.photoProgress, !m.photosAgain { Working(title: "Comparing photos and videos", value: p) { m.stop() } }
         else if m.allSets == nil && m.libraryPhotos == nil {
             Empty(symbol: "photo.on.rectangle.angled", title: "Find near-identical photos and videos", detail: "Looks for bursts, retakes and edited photos, and for videos of the same length whose frames match.", action: ("Check my folders", { Task { await m.findPhotos() } }))
                 .overlay(alignment: .bottom) { libraryButton.padding(40) }

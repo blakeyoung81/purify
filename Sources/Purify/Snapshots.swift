@@ -24,6 +24,13 @@ import PurifyCore
         panel.contentView = NSHostingView(rootView: MenuPanel().environmentObject(m)); panel.alphaValue = 0; panel.orderFront(nil); try? await Task.sleep(for: .seconds(3))
         if let v = panel.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: rep); try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/menu.png")) }
         panel.close()
+        if m.isSample {   // a second scan takes over from the first, and the first must not blank the screen when it ends
+            let one = Task { await m.scan() }; try? await Task.sleep(for: .milliseconds(3)); let two = Task { await m.scan() }
+            let a = await one.value, during = m.phase, b = await two.value; print("two scans:", a, during, b, m.phase, "big files", m.big.count)
+            m.smartRan = true; let again = Task { await m.scan() }; try? await Task.sleep(for: .milliseconds(2)); m.go(.clutter); await shot("b-again"); print("results stay during a new scan:", m.phase == .ready && !m.big.isEmpty); m.stop(); _ = await again.value
+            print("results stay after Stop:", m.phase == .ready && !m.big.isEmpty); try? await Task.sleep(for: .seconds(1))
+            let next = Model(); await next.resume(); print("opened again:", next.phase, "big files", next.big.count, "of", m.big.count, "junk", next.junk.flatMap(\.items).count, "of", m.junk.flatMap(\.items).count)
+        }
         m.go(.smart); let scan = Task { await m.scan() }; try? await Task.sleep(for: .milliseconds(m.isSample ? 50 : 4000)); await shot("b-scanning"); await scan.value
         if m.isSample { let p = m.phase; m.phase = .working("Scanning"); m.go(.smart); try? await Task.sleep(for: .seconds(3)); await shot("b-busy"); m.go(.cleanup); await shot("b-busy-2"); m.phase = p; m.go(.smart) }
         // Reading file contents and photos is only done for a sample home, to keep a run on a real Mac short.

@@ -24,6 +24,8 @@ enum Section: String, CaseIterable, Identifiable {
 }
 
 extension Model {
+    /// A first comparison is running, so there are no earlier results to show.
+    var comparing: Bool { duplicateProgress != nil && duplicates == nil || photoProgress != nil && !photosAgain }
     var section: Section { .of(screen) }
     func go(_ s: Section) { screen = s.pages[0]; inside = s == .history }
     /// How far a section's work is. -1 while there is nothing to count.
@@ -32,6 +34,7 @@ extension Model {
         if s == .speed { return testingNet ? -1 : nil }
         if s == .apps, checkingUpdates || !installing.isEmpty { return -1 }
         if s.needsScan, case .working = phase { return scanPart ?? -1 }
+        if s == .smart, refreshing { return scanPart ?? -1 }
         if s == .clutter || s == .smart, let p = duplicateProgress ?? photoProgress { return p }
         if s == .smart { return malwareProgress?.part }
         return nil
@@ -162,7 +165,7 @@ struct Landing: View {
                 if section == .protection, !m.health.isEmpty { HealthStrip().padding(.top, 26) }
             }
             Spacer(minLength: 10)
-            if let b = button { RoundButton(title: b.title, work: work, tint: section.pages[0].tint, action: b.run).keyboardShortcut(.defaultAction).padding(.bottom, 34) } else { Color.clear.frame(height: 92 + 34) }
+            if let b = button { RoundButton(title: b.title, work: work, tint: section.pages[0].tint, action: b.run).keyboardShortcut(b.title == "Stop" ? nil : .defaultAction).padding(.bottom, 34) } else { Color.clear.frame(height: 92 + 34) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { GeometryReader { g in Color.clear.onAppear { tall = g.size.height > 730 }.onChange(of: g.size.height) { tall = $1 > 730 } } }
@@ -180,17 +183,17 @@ struct Landing: View {
         case .protection: return m.malwareProgress != nil ? "Looking for malware…" : m.malware == nil ? "Protection" : m.threats.isEmpty ? "No known malware" : "\(plural(m.threats.count, "threat")) found"
         case .speed: return m.testingNet ? "Timing your internet…" : m.net.map { "\(Int($0.down)) Mb/s" } ?? "Speed"
         case .apps: return m.checkingUpdates ? "Checking for updates…" : m.updates == nil ? plural(m.apps?.count ?? 0, "app") : m.newVersions.isEmpty ? "Everything is up to date" : plural(m.newVersions.count, "update")
-        case .clutter: return m.duplicateProgress != nil ? "Comparing files…" : m.photoProgress != nil ? "Comparing photos…" : "\(size([Screen.downloads, .big, .duplicates, .photos].compactMap { m.bytes(for: $0) }.reduce(0, +))) worth a look"
+        case .clutter: return m.comparing ? m.duplicateProgress != nil ? "Comparing files…" : "Comparing photos…" : "\(size([Screen.downloads, .big, .duplicates, .photos].compactMap { m.bytes(for: $0) }.reduce(0, +))) worth a look"
         case .map: return "\(size(m.space.free)) free"
         case .cloud: return m.clouds.isEmpty ? "Cloud" : "\(size(m.clouds.reduce(0) { $0 + $1.online })) in the cloud"
         case .history: return ""
         }
     }
     var line: String {
-        if section.needsScan, case .working = m.phase { return m.progress.current.isEmpty ? "Only reading" : shortPath(m.progress.current, home: m.home) }
+        if section.needsScan, case .working(let what) = m.phase { return m.progress.current.isEmpty ? what : shortPath(m.progress.current, home: m.home) }
         guard ready else { return section == .smart ? "of \(size(m.space.total))" : "One scan fills in everything" }
         switch section {
-        case .smart: return m.malwareProgress != nil ? "Still looking for malware" : m.duplicateProgress != nil || m.photoProgress != nil ? "Still comparing files" : "\(size(m.space.free)) free now"
+        case .smart: return m.malwareProgress != nil ? "Still looking for malware" : m.duplicateProgress != nil || m.photoProgress != nil ? "Still comparing files" : "\(size(m.space.free)) free now" + (m.scannedAt.map { -$0.timeIntervalSinceNow > 3600 ? ", scanned \($0.formatted(.relative(presentation: .named)))" : "" } ?? "")
         case .cleanup: return "Apps make these files again when they need them"
         case .protection: return m.malwareProgress.map { shortPath($0.path, home: m.home) } ?? m.malware.map { "\($0.checked.formatted()) files checked" } ?? "Compares your programs with Apple's malware rules"
         case .speed: return m.testingNet ? "About 20 seconds" : m.net.map { "down, \(Int($0.up)) up" } ?? "What slows this Mac down, and what helps"
@@ -230,8 +233,8 @@ struct Landing: View {
         default: return nil
         }
     }
-    var stopShield: Act { Act(title: "Stop") { m.stopMalware() } }
-    var stopAll: Act { Act(title: "Stop") { m.stop() } }
+    var stopShield: Act { Act(title: "Stop") { if m.settled { m.stopMalware() } } }
+    var stopAll: Act { Act(title: "Stop") { if m.settled { m.stop() } } }
     func clean(_ items: [Model.Item]) { m.clearPicks(); for i in items { m.set(i, true) }; m.reviewing = true }
 
     var cards: [Card] {
@@ -258,7 +261,7 @@ struct Landing: View {
             return [page(.malware, m.malware == nil ? "Not checked" : !m.threats.isEmpty ? "\(m.threats.count)" : look > 0 ? "\(look) to look at" : "Clear"), page(.privacy, m.bytes(for: .privacy).map { size($0) } ?? "None"), page(.permissions, apps > 0 ? plural(apps, "app") : m.permissionsRead ? "Locked" : "–")]
         case .speed: return m.testingNet ? [] : [page(.speed, m.space.free < m.space.total / 20 ? "Disk nearly full" : "Live"), page(.startup, m.startup.isEmpty ? "–" : "\(m.startup.count)"), page(.upkeep, "\(Upkeep.chores.count)")]
         case .apps: return m.checkingUpdates ? [] : [page(.apps, m.apps.map { size($0.reduce(0) { $0 + $1.total }) }), page(.updates, m.updates == nil ? "Not checked" : m.newVersions.isEmpty ? "None" : "\(m.newVersions.count)")]
-        case .clutter: return m.duplicateProgress != nil || m.photoProgress != nil ? [] : section.pages.map { s in page(s, m.bytes(for: s).map { size($0) } ?? (s == .duplicates || s == .photos ? "Not compared" : "None")) }
+        case .clutter: return m.comparing ? [] : section.pages.map { s in page(s, m.bytes(for: s).map { size($0) } ?? (s == .duplicates || s == .photos ? "Not compared" : "None")) }
         case .map: return [page(.map, size(m.space.used)), page(.overview, m.grew.map { $0.grew.isEmpty ? "Steady" : "+\(size($0.grew.reduce(0) { $0 + $1.by }))" } ?? "By folder")]
         case .cloud:
             let here = m.cloud.reduce(0) { $0 + $1.bytes }

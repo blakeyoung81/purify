@@ -149,6 +149,17 @@ public final class DiskIndex {
         return index
     }
 
+    /// Puts a saved scan back.
+    func restore(files: [FileRecord], unreadable: [String], cloudFolders: Int) { self.files = files; self.unreadable = unreadable; self.cloudFolders = cloudFolders; rollUp() }
+    /// Adds everything up again after folders or files were left out.
+    func recount() {
+        var order: [DirNode] = [root], i = 0
+        while i < order.count { order += order[i].children; i += 1 }
+        // Totals go back to each folder's own files first. A folder that lost children keeps their file count, which is only shown as progress.
+        for n in order { n.fileCount = max(0, n.fileCount - n.children.reduce(0) { $0 + $1.fileCount }) }
+        files = order.flatMap(\.files); rollUp()
+    }
+
     private func rollUp() {
         var order: [DirNode] = [root]
         var i = 0

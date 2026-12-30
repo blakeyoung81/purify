@@ -82,6 +82,8 @@ enum Phase: Equatable { case idle, working(String), ready }
     @Published var duplicateProgress: Double?
     @Published var photos: [PhotoSet]?
     @Published var photoProgress: Double?
+    /// Photos are compared again while the last sets stay on screen.
+    private(set) var photosAgain = false
     @Published var libraryPhotos: [PhotoSet]?
     @Published var videos: [PhotoSet]?
     @Published var smartRan = false
@@ -149,19 +151,32 @@ enum Phase: Equatable { case idle, working(String), ready }
 
     // MARK: scanning
 
-    func scan() async {
-        guard isSample || Access.shared.enter() else { return }
+    /// Reads the disk. The last results stay on screen until the new ones are there, and a scan that was replaced or stopped changes nothing.
+    @discardableResult func scan(smart: Bool = false) async -> Bool {
+        guard isSample || Access.shared.enter() else { return false }
         cancel.cancel(); Access.shared.check(home)
-        let flag = CancelFlag(); cancel = flag
-        phase = .working("Reading your disk"); progress = ScanProgress()
-        picks = [:]; duplicates = nil; photos = nil; videos = nil; libraryPhotos = nil; apps = nil; smartRan = false; anchor = nil; trail = []; duplicateProgress = nil; photoProgress = nil
-        let home = home, folders = appFolders, sample = isSample, sizes = support + "/sizes.json"
+        let flag = CancelFlag(); cancel = flag; began = Date()
+        UserDefaults.standard.set(smart ? "smart" : "scan", forKey: openKey)
+        duplicateProgress = nil; photoProgress = nil; progress = ScanProgress()
+        if index == nil { phase = .working("Reading your disk") } else { refreshing = true }
+        let home = home
         let index = await Task.detached(priority: .userInitiated) {
-            DiskIndex.scan(home, cancel: flag) { p in Task { @MainActor in if !flag.isCancelled { self.progress = p } } }
+            // Keeps macOS from slowing the scan down when the window is out of sight. The Mac can still go to sleep.
+            let busy = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Reading the disk"); defer { ProcessInfo.processInfo.endActivity(busy) }
+            return DiskIndex.scan(home, cancel: flag) { p in Task { @MainActor in if !flag.isCancelled { self.progress = p } } }
         }.value
-        if flag.isCancelled { if self.index == nil { phase = .idle } else { phase = .ready }; return }
-        phase = .working("Sorting what it found")
-        let running = RunningApps.current(); self.running = running
+        guard !flag.isCancelled else { return false }
+        if self.index == nil { phase = .working("Sorting what it found") }
+        let now = Date()
+        guard await fill(index, flag, date: now) else { return false }
+        refreshing = false
+        if !smart { UserDefaults.standard.removeObject(forKey: openKey) }
+        let file = support + "/lastscan"; Task.detached(priority: .utility) { index.save(to: file, date: now) }
+        saveFinds(); return true
+    }
+    /// Works out every page from one reading of the disk, new or saved, and shows them together.
+    private func fill(_ index: DiskIndex, _ flag: CancelFlag, date: Date) async -> Bool {
+        let home = home, folders = appFolders, sample = isSample, sizes = support + "/sizes.json", running = RunningApps.current()
         let r = await Task.detached(priority: .userInitiated) {
             let bundles = Apps.bundles(in: folders), ids = Set(bundles.map(\.id))
             await Pictures.shared.setApps(bundles)
@@ -169,56 +184,101 @@ enum Phase: Equatable { case idle, working(String), ready }
                     BigFiles.find(index, home: home), Startup.scan(home: home, system: !sample, apps: bundles), Health.scan())
         }.value
         let more = await Task.detached(priority: .userInitiated) {
-            (AITools(home: home, index: index).scan(), Downloads.scan(home: home, index: index), CloudCopies.scan(home: home, index: index), Growths.update(index, file: sizes), sample ? 0 : LocalSnapshots.timeMachine())
+            (AITools(home: home, index: index).scan(), Downloads.scan(home: home, index: index), CloudCopies.scan(home: home, index: index), Growths.update(index, file: sizes, now: date), sample ? 0 : LocalSnapshots.timeMachine())
         }.value
-        guard !flag.isCancelled else { return }
-        clouds = await Task.detached { Clouds.scan(home: home, index: index) }.value; trash = await Task.detached { Remover.trash(home) }.value
-        UserDefaults.standard.set(index.root.fileCount, forKey: "files" + (sample ? "Sample" : ""))
+        guard !flag.isCancelled else { return false }
         let large = r.1.prefix(600).map(\.path)
-        opened = await Task.detached { Dictionary(large.compactMap { p in Use.opened(p).map { (p, $0) } }, uniquingKeysWith: { a, _ in a }) }.value
+        let last = await Task.detached { (Clouds.scan(home: home, index: index), Remover.trash(home), Dictionary(large.compactMap { p in Use.opened(p).map { (p, $0) } }, uniquingKeysWith: { a, _ in a }), Apps.scan(folders: folders, home: home, index: index, running: running)) }.value
+        guard !flag.isCancelled else { return false }
+        // Rows on screen may still point into the old reading, so it is let go a little later.
+        if let old = self.index { Task { try? await Task.sleep(for: .seconds(10)); _ = old.root } }
+        let opened = trail.map(\.path)
+        self.running = running; (clouds, trash, self.opened, apps) = last
         self.index = index; (junk, big, startup, health) = r; (ai, downloads, cloud, grew, snapshots) = more
+        trail = opened.compactMap { index.node(at: $0) }
         cloudUnsure = CloudCopies.unconfirmed(home: home, index: index, known: cloud)
-        space = DiskSpace.now(home); scannedAt = Date(); phase = .ready
-        let found = await Task.detached { Apps.scan(folders: folders, home: home, index: index, running: running) }.value
-        if !flag.isCancelled { apps = found }
+        UserDefaults.standard.set(index.root.fileCount, forKey: "files" + (sample ? "Sample" : ""))
+        space = DiskSpace.now(home); scannedAt = date
+        // Things removed since the disk was read, here or elsewhere.
+        let shown = junk.flatMap(\.items).map(\.path) + big.map(\.path) + downloads.map(\.path) + ai.flatMap(\.items).map(\.path) + (duplicates ?? []).flatMap { $0.copies.map(\.path) } + (allSets ?? []).flatMap { $0.shots.map(\.path) } + Array(picks.keys)
+        let gone = Set(shown.filter { var s = stat(); return lstat($0, &s) != 0 && errno == ENOENT }); if !gone.isEmpty { forget(gone) }
+        phase = .ready; return true
+    }
+
+    // MARK: carrying on by itself
+
+    /// A newer scan is running while the last results stay on screen.
+    @Published private(set) var refreshing = false
+    private var began = Date.distantPast, opening = false
+    private var openKey: String { "unfinishedScan" + (isSample ? "Sample" : "") }
+    /// The button that starts a search turns into Stop under the pointer, so the second half of a double-click must not stop it.
+    var settled: Bool { Date().timeIntervalSince(began) > 1.2 }
+    /// When the window opens: brings back the last results, finishes a scan that was cut off, and looks again when they are older than half a day.
+    func resume() async {
+        guard !opening, isSample || Access.shared.step == nil && Access.shared.on || !Edition.store && Access.shared.step == nil else { return }
+        opening = true; defer { opening = false }
+        let cut = UserDefaults.standard.string(forKey: openKey)
+        if index == nil, phase == .idle {
+            let flag = CancelFlag(); cancel = flag; began = Date()
+            let file = support + "/lastscan", other = support + "/finds.json", home = home
+            if FileManager.default.fileExists(atPath: file) {
+                phase = .working("Opening your last scan"); progress = ScanProgress()
+                Access.shared.check(home)
+                let (saved, finds) = await Task.detached(priority: .userInitiated) { (DiskIndex.load(file, rootPath: home), SavedFinds.load(other)) }.value
+                guard !flag.isCancelled else { return }
+                if let saved {
+                    if let finds { smartRan = finds.smart; duplicates = finds.duplicates; photos = finds.photos; videos = finds.videos }
+                    guard await fill(saved.index, flag, date: saved.date) else { return }
+                } else { phase = .idle }
+            }
+        }
+        guard !refreshing, phase == .ready || phase == .idle else { return }
+        if cut == "smart" { await smartScan(again: true) }
+        else if cut != nil || scannedAt.map({ Date().timeIntervalSince($0) > 12 * 3600 }) ?? false { await scan() }
+    }
+    func carryOn() { Task { await resume() } }   // not tied to the window, so closing it doesn't stop anything
+    private func saveFinds() {
+        let s = SavedFinds(smart: smartRan, duplicates: duplicates, photos: photos, videos: videos), file = support + "/finds.json"
+        Task.detached(priority: .utility) { s.save(to: file) }
     }
     /// How far the disk scan is, judged by how many files there were last time.
     var scanPart: Double? { let was = UserDefaults.standard.integer(forKey: "files" + (isSample ? "Sample" : "")); return was > 0 ? min(0.96, Double(progress.files) / Double(was)) : nil }
     func stop() { cancel.cancel(); malwareCancel.cancel(); malwareProgress = nil; cancel = CancelFlag();   // a fresh flag, so the next search is not stopped too
+        refreshing = false; UserDefaults.standard.removeObject(forKey: openKey)
         phase = index == nil ? .idle : .ready; duplicateProgress = nil; photoProgress = nil }
 
     func findDuplicates() async {
         guard let index, duplicateProgress == nil else { return }
-        duplicateProgress = 0
+        duplicateProgress = 0; began = Date()
         let flag = cancel, home = home
         let d = await Task.detached(priority: .utility) {
             Duplicates.find(index, home: home, cancel: flag) { p in Task { @MainActor in if self.duplicateProgress != nil { self.duplicateProgress = p } } }
         }.value
-        duplicateProgress = nil
-        if !flag.isCancelled { duplicates = d }
+        guard !flag.isCancelled else { return }
+        duplicateProgress = nil; duplicates = d; saveFinds()
     }
     func findPhotos() async {
         guard let index, photoProgress == nil else { return }
-        photoProgress = 0
+        photosAgain = allSets != nil; photoProgress = 0; began = Date()
         let flag = cancel, home = home
         let d = await Task.detached(priority: .utility) {
             let p = SimilarPhotos.find(index, home: home, cancel: flag) { p in Task { @MainActor in if self.photoProgress != nil { self.photoProgress = p * 0.5 } } }
             let v = SimilarVideos.find(index, home: home, cancel: flag) { p in Task { @MainActor in if self.photoProgress != nil { self.photoProgress = 0.5 + p * 0.5 } } }
             return (p, v)
         }.value
-        photoProgress = nil
-        if !flag.isCancelled { (photos, videos) = d }
+        guard !flag.isCancelled else { return }
+        photoProgress = nil; (photos, videos) = d; saveFinds()
     }
     func findLibraryPhotos() async {
         guard photoProgress == nil else { return }
         guard await PhotosLibrary.requestAccess() else { notice = "Purify can't see your Photos library. You can allow it in System Settings, under Privacy & Security, Photos."; return }
-        photoProgress = 0
+        photosAgain = false; photoProgress = 0; began = Date()
         let flag = cancel
         let d = await Task.detached(priority: .utility) {
             PhotosLibrary.find(cancel: flag) { p in Task { @MainActor in if self.photoProgress != nil { self.photoProgress = p } } }
         }.value
-        photoProgress = nil
-        if !flag.isCancelled { libraryPhotos = d }
+        guard !flag.isCancelled else { return }
+        photoProgress = nil; libraryPhotos = d
     }
 
     func readPermissions() async {
@@ -241,7 +301,7 @@ enum Phase: Equatable { case idle, working(String), ready }
     func scanMalware() async {
         guard malwareProgress == nil else { return }
         Access.shared.check(home)
-        malwareProgress = .init(); malwareCancel = CancelFlag()
+        malwareProgress = .init(); malwareCancel = CancelFlag(); began = Date()
         let flag = malwareCancel, home = home, folders = appFolders, sample = isSample, all = malwareEverything, file = support + "/checked.plist"
         let r = await Task.detached(priority: all ? .utility : .userInitiated) { () -> (Malware.Report, (String, Int, Date?))? in
             guard let s = Malware.source() else { return nil }
@@ -424,16 +484,20 @@ enum Phase: Equatable { case idle, working(String), ready }
     // MARK: smart scan
 
     func smartScan(again: Bool = false) async {
-        if again || phase != .ready { await scan() }
-        guard phase == .ready else { return }
+        // A scan that is already running is followed, not started over.
+        if refreshing || phase != .ready && phase != .idle {
+            UserDefaults.standard.set("smart", forKey: openKey); let flag = cancel
+            while !flag.isCancelled, refreshing || phase != .ready { try? await Task.sleep(for: .milliseconds(200)) }
+            if flag.isCancelled { return }
+        } else if again || phase != .ready { guard await scan(smart: true) else { return } }
         let flag = cancel
-        while apps == nil, !flag.isCancelled { try? await Task.sleep(for: .milliseconds(200)) }
         smartRan = true
         let look = !Edition.store && (malware == nil || again)
         async let shield: Void = look ? scanMalware() : ()
         for i in safeItems { set(i, true) }
-        if duplicates == nil { await findDuplicates() }
-        if photos == nil, !flag.isCancelled { await findPhotos() }
+        if again || duplicates == nil { await findDuplicates() }
+        if again || photos == nil, !flag.isCancelled { await findPhotos() }
+        if !flag.isCancelled { UserDefaults.standard.removeObject(forKey: openKey); saveFinds() }
         await shield
     }
     func item(_ i: JunkItem) -> Item { Item(path: i.path, title: i.title, detail: i.why, bytes: i.bytes, source: Screen.junk.rawValue, safety: i.safety, active: i.active, ages: i.ages) }

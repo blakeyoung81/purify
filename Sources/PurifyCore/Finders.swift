@@ -75,8 +75,8 @@ public enum BigFiles {
 /// Which one stays when extras are selected automatically.
 public enum KeepRule: Sendable { case newest, best }
 
-public struct DuplicateSet: Identifiable {
-    public struct Copy: Identifiable {
+public struct DuplicateSet: Identifiable, Codable {
+    public struct Copy: Identifiable, Codable {
         public var id: String { path }
         public let path: String
         public let modified: Date
@@ -210,8 +210,8 @@ final class Counter {
     func take(below limit: Int) -> Int? { lock.lock(); defer { lock.unlock() }; guard n < limit else { return nil }; n += 1; return n - 1 }
 }
 
-public struct PhotoSet: Identifiable {
-    public struct Shot: Identifiable {
+public struct PhotoSet: Identifiable, Codable {
+    public struct Shot: Identifiable, Codable {
         public var id: String { path }
         public let path: String
         public let bytes: Int64

@@ -25,7 +25,7 @@ struct PurifyApp: App {
     @ObservedObject private var tips = Tip.shared
     var body: some Scene {
         Window("Purify", id: "main") {
-            RootView().environmentObject(m).frame(minWidth: 960, minHeight: 640).task { if m.watching, Access.shared.step == nil, UserDefaults.standard.bool(forKey: "scannedMalware") { m.watch.start() }; await Snapshots.runIfAsked(m) }
+            RootView().environmentObject(m).frame(minWidth: 960, minHeight: 640).task { if m.watching, Access.shared.step == nil, UserDefaults.standard.bool(forKey: "scannedMalware") { m.watch.start() }; if CommandLine.arguments.contains("--snapshots") { await Snapshots.runIfAsked(m) } else { m.carryOn() } }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1140, height: 760)
@@ -119,11 +119,17 @@ struct RootView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .bottomLeading) { if !access.on, !m.inside { limited.padding(18) } }
+        .overlay(alignment: .bottomLeading) { if m.refreshing, !m.inside { again.padding(18) } else if !access.on, !m.inside { limited.padding(18) } }
+        .onChange(of: access.step) { if $1 == nil { m.carryOn() } }
         .overlay(alignment: .bottom) { if m.inside, !m.chosen.isEmpty { tray.padding(20).transition(.move(edge: .bottom).combined(with: .opacity)) } }
         .animation(.easeOut(duration: 0.2), value: m.chosen.isEmpty)
     }
 
+    /// A newer scan is running behind the results on screen.
+    var again: some View {
+        HStack(spacing: 9) { Ring(value: m.scanPart ?? -1, width: 2.5).frame(width: 14, height: 14); Text("Looking again").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.ink); Button { m.stop() } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Color.quiet).frame(width: 18, height: 18).contentShape(Rectangle()) }.buttonStyle(.plain).help("Stop and keep the last results").accessibilityLabel("Stop looking again") }
+            .padding(.horizontal, 12).frame(height: 30).floating(15).help("The last results stay until the new ones are ready.")
+    }
     /// The one quiet sign that something is missing.
     var limited: some View {
         Button { access.openSettings() } label: { Label(Edition.store ? "Choose your home folder" : "Some folders are left out", systemImage: "lock.fill").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.ink).padding(.horizontal, 12).frame(height: 30).floating(15) }

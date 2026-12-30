@@ -36,6 +36,44 @@ final class CoreTests: XCTestCase {
     }
     func pick(_ p: String) -> Pick { Pick(path: p, title: "t", bytes: 1, source: "test") }
 
+    // MARK: the saved scan
+
+    func testAScanComesBackAsItWas() throws {
+        try make("Movies/film.mov", 9_000_000); try make("Movies/old/clip.mov", 7_000_000); try make("Library/Caches/a/b.bin", 2_000_000); try make("Pictures/smäll 📷.jpg", 90_000); try make("notes.txt", 300)
+        let a = DiskIndex.scan(home), file = base + "/keep/lastscan", when = Date(timeIntervalSince1970: 1_700_000_000.5)
+        XCTAssertTrue(a.save(to: file, date: when))
+        let b = try XCTUnwrap(DiskIndex.load(file, rootPath: home)); XCTAssertEqual(b.date, when)
+        func tell(_ i: DiskIndex) -> [String] {
+            var out: [String] = [], stack = [i.root]
+            while let n = stack.popLast() { out.append("\(n.path) \(n.bytes) \(n.ownBytes) \(n.fileCount) \(n.seen) \(n.unreadable) " + n.files.map { "\($0.path) \($0.bytes) \($0.length) \($0.modified.timeIntervalSince1970) \($0.inode)" }.sorted().joined(separator: ",")); stack += n.children }
+            return out.sorted()
+        }
+        XCTAssertEqual(tell(a), tell(b.index)); XCTAssertEqual(Set(a.files.map(\.path)), Set(b.index.files.map(\.path)))
+        XCTAssertEqual((try fm.attributesOfItem(atPath: file)[.posixPermissions] as? Int), 0o600)
+        XCTAssertNil(DiskIndex.load(file, rootPath: base), "another folder's scan is not used")
+    }
+    func testWhatWentSinceTheScanIsLeftOut() throws {
+        try make("Movies/film.mov", 9_000_000); try make("Movies/old/clip.mov", 7_000_000); try make("Movies/stay.mov", 8_000_000)
+        let a = DiskIndex.scan(home), file = base + "/lastscan"; a.save(to: file)
+        try fm.removeItem(atPath: home + "/Movies/old"); try fm.removeItem(atPath: home + "/Movies/film.mov")
+        let b = try XCTUnwrap(DiskIndex.load(file, rootPath: home)).index
+        XCTAssertEqual(b.files.map(\.name), ["stay.mov"]); XCTAssertNil(b.node(at: home + "/Movies/old"))
+        XCTAssertEqual(b.root.bytes, DiskIndex.scan(home).root.bytes)
+    }
+    func testADamagedSavedScanIsIgnored() throws {
+        try make("a/b.bin", 3_000_000); let file = base + "/lastscan"; DiskIndex.scan(home).save(to: file)
+        let whole = try Data(contentsOf: URL(fileURLWithPath: file)), raw = try (whole as NSData).decompressed(using: .lz4) as Data
+        XCTAssertNil(DiskIndex.load(base + "/none", rootPath: home))
+        for n in stride(from: 0, to: raw.count, by: 3) { try ((raw.prefix(n)) as NSData).compressed(using: .lz4).write(toFile: file); XCTAssertNil(DiskIndex.load(file, rootPath: home), "cut at \(n)") }
+        try Data("not a scan".utf8).write(to: URL(fileURLWithPath: file)); XCTAssertNil(DiskIndex.load(file, rootPath: home))
+    }
+    func testComparisonsComeBack() throws {
+        for f in ["Documents/a.pdf", "Downloads/a.pdf"] { try make(f, 2_000_000, seed: 4) }
+        let d = Duplicates.find(DiskIndex.scan(home), home: home), file = base + "/finds.json"
+        SavedFinds(smart: true, duplicates: d, photos: nil, videos: []).save(to: file)
+        let s = try XCTUnwrap(SavedFinds.load(file)); XCTAssertTrue(s.smart); XCTAssertNil(s.photos); XCTAssertEqual(s.duplicates?.map { $0.copies.map(\.path) }, d.map { $0.copies.map(\.path) }); XCTAssertEqual(d.count, 1)
+    }
+
     // MARK: index
 
     func testIndexMatchesDu() throws {
